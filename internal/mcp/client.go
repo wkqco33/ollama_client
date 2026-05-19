@@ -66,14 +66,19 @@ type Manager struct {
 	CachePath string
 	mu        sync.Mutex
 	clients   map[string]mcpClient
+	ctx       context.Context
+	cancel    context.CancelFunc
 }
 
 func NewManager(cfg config.Config, logger *slog.Logger) *Manager {
+	ctx, cancel := context.WithCancel(context.Background())
 	m := &Manager{
 		Config:    cfg,
 		Logger:    logger,
 		CachePath: config.DefaultMCPCachePath(cfg.Path),
 		clients:   map[string]mcpClient{},
+		ctx:       ctx,
+		cancel:    cancel,
 	}
 	m.discoverServers()
 	return m
@@ -242,6 +247,7 @@ func (m *Manager) Health(ctx context.Context, serverName string) error {
 }
 
 func (m *Manager) Close() {
+	m.cancel()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for name, client := range m.clients {
@@ -797,7 +803,8 @@ func (m *Manager) getClient(ctx context.Context, serverName string) (mcpClient, 
 	)
 	switch transport {
 	case "sse":
-		c, err = newSSEClient(ctx, server, logger)
+		// SSE 연결은 Manager 수명과 동일한 컨텍스트 사용 (per-call ctx에 묶이면 안 됨)
+		c, err = newSSEClient(m.ctx, server, logger)
 	default:
 		c, err = newStdioClient(ctx, server, logger)
 	}
