@@ -93,6 +93,14 @@ func (r *Registry) ResolveName(name string) (string, bool) {
 	return "", false
 }
 
+func (r *Registry) Spec(name string) (Spec, bool) {
+	resolved, ok := r.ResolveName(name)
+	if !ok {
+		return Spec{}, false
+	}
+	return r.tools[resolved].Spec(), true
+}
+
 func (r *Registry) Specs() []Spec {
 	out := make([]Spec, 0, len(r.tools))
 	for _, tool := range r.tools {

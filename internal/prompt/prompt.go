@@ -46,10 +46,20 @@ func Default() Set {
 {"type":"final","message":"사용자에게 보여줄 최종 응답"}
 {"type":"tool","tool":"도구명","arguments":{...},"reason":"왜 이 도구가 필요한지 짧게"}
 
+예시:
+{"type":"tool","tool":"file_read","arguments":{"path":"README.md"},"reason":"파일 내용 확인"}
+{"type":"tool","tool":"mcp_public_api_get_exchange_rates","arguments":{},"reason":"최신 환율 조회"}
+{"type":"tool","tool":"mcp_public_api_get_weather_forecast","arguments":{"location":"고양시"},"reason":"날씨 확인"}
+{"type":"final","message":"현재 고양시 날씨는 맑고 기온은 20도입니다."}
+
 규칙:
+- JSON만 출력한다. 앞뒤에 어떤 텍스트도 없다.
+- 코드 블록(` + "`" + "`" + "`" + `)을 사용하지 않는다.
 - 한 번에 하나의 도구만 호출한다.
-- 도구가 필요 없으면 final을 반환한다.
-- JSON 외의 텍스트를 섞지 않는다.
+- 인자가 없거나 모를 때는 "arguments":{}로 호출한다.
+- 도구 목록 질문에는 final로 목록을 직접 나열한다.
+- 도구가 실패했으면 같은 도구를 다시 호출하지 않는다.
+- 대화 로그에 도구 결과(tool[...])가 있으면 반드시 final 응답을 작성한다.
 - 도구 결과를 근거로만 답한다.`,
 	}
 }

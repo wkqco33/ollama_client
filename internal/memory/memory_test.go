@@ -8,12 +8,12 @@ import (
 )
 
 func TestManagerCompactsEntries(t *testing.T) {
-	m := NewManager(2000)
-	for i := 0; i < 8; i++ {
+	m := NewManager(20000)
+	for i := 0; i < 45; i++ {
 		m.Add("user", "", "message")
 	}
-	if len(m.entries) > 6 {
-		t.Fatalf("len(entries) = %d, want <= 6", len(m.entries))
+	if len(m.entries) > 40 {
+		t.Fatalf("len(entries) = %d, want <= 40", len(m.entries))
 	}
 	if m.summary == "" {
 		t.Fatal("summary should not be empty")
@@ -37,5 +37,30 @@ func TestBuildAnswerPromptIncludesDraft(t *testing.T) {
 	}
 	if !strings.Contains(got, "README contents") {
 		t.Fatal("BuildAnswerPrompt() should include recent entries")
+	}
+}
+
+func TestFitEntriesPreservesNewest(t *testing.T) {
+	m := NewManager(500)
+	for i := 0; i < 10; i++ {
+		m.Add("user", "", strings.Repeat("x", 20))
+	}
+	m.Add("user", "", "최신 메시지")
+
+	got := m.BuildPrompt("질문", nil, nil, prompt.Set{})
+	if !strings.Contains(got, "최신 메시지") {
+		t.Fatal("BuildPrompt() should always include the newest entry")
+	}
+}
+
+func TestBuildPromptRespectsBudget(t *testing.T) {
+	budget := 300
+	m := NewManager(budget)
+	for i := 0; i < 5; i++ {
+		m.Add("user", "", strings.Repeat("a", 100))
+	}
+	got := m.BuildPrompt("q", nil, nil, prompt.Set{})
+	if len(got) > budget+100 { // 약간의 여유
+		t.Fatalf("prompt length %d exceeds budget %d", len(got), budget)
 	}
 }

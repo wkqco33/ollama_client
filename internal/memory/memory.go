@@ -24,7 +24,7 @@ type Manager struct {
 
 func NewManager(budget int) *Manager {
 	return &Manager{
-		recentLimit: 6,
+		recentLimit: 40,
 		budget:      budget,
 	}
 }
@@ -51,110 +51,143 @@ func (m *Manager) Import(role, name, content string) {
 }
 
 func (m *Manager) BuildPrompt(userPrompt string, specs []tools.Spec, evidence []rag.Match, prompts prompt.Set) string {
-	var b strings.Builder
-	b.Grow(m.budget) // 예산만큼 미리 할당
+	fixed := m.buildFixed(specs, evidence, prompts)
+	footer := "현재 사용자 요청:\n" + userPrompt
+	if m.hasToolResult() {
+		footer += "\n(도구 결과가 위에 있음. 반드시 final 응답 작성)"
+	}
 
+	entries := m.fitEntries(m.budget - len(fixed) - len(footer) - 50)
+
+	var b strings.Builder
+	b.Grow(m.budget)
+	b.WriteString(fixed)
+	if len(entries) > 0 {
+		b.WriteString("최근 대화/도구 로그:\n")
+		for i := range entries {
+			writeEntry(&b, &entries[i])
+		}
+		b.WriteString("\n")
+	}
+	b.WriteString(footer)
+	return b.String()
+}
+
+func (m *Manager) hasToolResult() bool {
+	for i := range m.entries {
+		if m.entries[i].Role == "tool" {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *Manager) BuildAnswerPrompt(userPrompt, draft string) string {
+	var header strings.Builder
+	header.WriteString("너는 로컬 CLI 어시스턴트다.\n")
+	header.WriteString("아래 메모리와 도구 결과를 바탕으로 최종 답변만 작성한다.\n")
+	header.WriteString("추측하지 말고, 확인된 근거 중심으로 한국어로 간결하게 답한다.\n\n")
+	if m.summary != "" {
+		header.WriteString("요약 메모리:\n")
+		header.WriteString(m.summary)
+		header.WriteString("\n\n")
+	}
+
+	var footer strings.Builder
+	footer.WriteString("현재 사용자 요청:\n")
+	footer.WriteString(userPrompt)
+	footer.WriteString("\n\n")
+	if draft = strings.TrimSpace(draft); draft != "" {
+		footer.WriteString("답변 초안:\n")
+		footer.WriteString(draft)
+		footer.WriteString("\n\n")
+	}
+	footer.WriteString("최종 답변:\n")
+
+	entries := m.fitEntries(m.budget - header.Len() - footer.Len() - 50)
+
+	var b strings.Builder
+	b.Grow(m.budget)
+	b.WriteString(header.String())
+	if len(entries) > 0 {
+		b.WriteString("최근 대화/도구 로그:\n")
+		for i := range entries {
+			writeEntry(&b, &entries[i])
+		}
+		b.WriteString("\n")
+	}
+	b.WriteString(footer.String())
+	return b.String()
+}
+
+// buildFixed는 시스템 프롬프트, summary, RAG, 도구 목록 등 고정 섹션을 빌드한다.
+func (m *Manager) buildFixed(specs []tools.Spec, evidence []rag.Match, prompts prompt.Set) string {
+	var b strings.Builder
 	b.WriteString("너는 로컬 CLI 에이전트다.\n")
 	if prompts.OrchestratorRules != "" {
 		b.WriteString(prompts.OrchestratorRules)
 		b.WriteString("\n\n")
 	}
-
 	if m.summary != "" {
 		b.WriteString("요약 메모리:\n")
 		b.WriteString(m.summary)
 		b.WriteString("\n\n")
 	}
-
 	if len(evidence) > 0 {
 		b.WriteString("RAG 근거:\n")
 		for i := range evidence {
-			match := &evidence[i]
-			writeMatch(&b, i+1, match)
+			writeMatch(&b, i+1, &evidence[i])
 		}
 		b.WriteString("\n")
 	}
-
 	if len(specs) > 0 {
 		b.WriteString("사용 가능한 도구:\n")
 		for i := range specs {
 			spec := &specs[i]
 			b.WriteString("- ")
 			b.WriteString(spec.Name)
-			b.WriteString(" (")
-			b.WriteString(spec.Source)
-			b.WriteString("): ")
-			b.WriteString(spec.Description)
+			b.WriteString(": ")
+			desc := spec.Description
+			if len([]rune(desc)) > 60 {
+				desc = string([]rune(desc)[:60]) + "…"
+			}
+			b.WriteString(desc)
+			b.WriteString(" 예:")
+			b.WriteString(buildArgExample(spec.Name, spec.InputSchema))
 			b.WriteByte('\n')
 		}
 		b.WriteString("\n")
 	}
-
-	if len(m.entries) > 0 {
-		b.WriteString("최근 대화/도구 로그:\n")
-		for i := range m.entries {
-			writeEntry(&b, &m.entries[i], 800)
-		}
-		b.WriteString("\n")
-	}
-
-	b.WriteString("현재 사용자 요청:\n")
-	b.WriteString(userPrompt)
-
-	prompt := b.String()
-	if len(prompt) <= m.budget {
-		return prompt
-	}
-	// 예산을 초과하는 경우 뒤쪽(최신 내용) 유지
-	return prompt[len(prompt)-m.budget:]
+	return b.String()
 }
 
-func (m *Manager) BuildAnswerPrompt(userPrompt, draft string) string {
-	var b strings.Builder
-	b.Grow(m.budget)
-
-	b.WriteString("너는 로컬 CLI 어시스턴트다.\n")
-	b.WriteString("아래 메모리와 도구 결과를 바탕으로 최종 답변만 작성한다.\n")
-	b.WriteString("추측하지 말고, 확인된 근거 중심으로 한국어로 간결하게 답한다.\n\n")
-
-	if m.summary != "" {
-		b.WriteString("요약 메모리:\n")
-		b.WriteString(m.summary)
-		b.WriteString("\n\n")
+// fitEntries는 remaining budget 내에서 최신 entries를 최대한 포함해 반환한다.
+// 오래된 것부터 포기하고 최신 맥락을 우선 보존한다.
+func (m *Manager) fitEntries(remaining int) []Entry {
+	if remaining <= 0 || len(m.entries) == 0 {
+		return nil
 	}
-
-	if len(m.entries) > 0 {
-		b.WriteString("최근 대화/도구 로그:\n")
-		for i := range m.entries {
-			writeEntry(&b, &m.entries[i], 800)
+	result := make([]Entry, 0, len(m.entries))
+	for i := len(m.entries) - 1; i >= 0; i-- {
+		e := &m.entries[i]
+		size := len(e.Role) + len(e.Name) + len(e.Content) + 10
+		if remaining-size < 0 {
+			break
 		}
-		b.WriteString("\n")
+		remaining -= size
+		result = append(result, *e)
 	}
-
-	b.WriteString("현재 사용자 요청:\n")
-	b.WriteString(userPrompt)
-	b.WriteString("\n\n")
-
-	draft = strings.TrimSpace(draft)
-	if draft != "" {
-		b.WriteString("답변 초안:\n")
-		b.WriteString(draft)
-		b.WriteString("\n\n")
+	// 역순 복원 (오래된 것 먼저)
+	for i, j := 0, len(result)-1; i < j; i, j = i+1, j-1 {
+		result[i], result[j] = result[j], result[i]
 	}
-
-	b.WriteString("최종 답변:\n")
-	answerPrompt := b.String()
-	if len(answerPrompt) <= m.budget {
-		return answerPrompt
-	}
-	return answerPrompt[len(answerPrompt)-m.budget:]
+	return result
 }
 
 func (m *Manager) compact() {
 	if len(m.entries) <= m.recentLimit {
 		return
 	}
-
 	old := m.entries[:len(m.entries)-m.recentLimit]
 	lines := make([]string, 0, len(old))
 	for _, entry := range old {
@@ -162,7 +195,7 @@ func (m *Manager) compact() {
 		if entry.Name != "" {
 			label += "[" + entry.Name + "]"
 		}
-		lines = append(lines, fmt.Sprintf("- %s: %s", label, truncate(entry.Content, 160)))
+		lines = append(lines, fmt.Sprintf("- %s: %s", label, truncate(entry.Content, 400)))
 	}
 	summaryBlock := strings.Join(lines, "\n")
 	if m.summary == "" {
@@ -175,6 +208,59 @@ func (m *Manager) compact() {
 	m.entries = m.entries[:m.recentLimit]
 }
 
+// buildArgExample은 도구의 인자를 JSON 예시 형태로 반환한다.
+// required 인자를 먼저 포함하고, optional 인자도 최대 2개까지 힌트용으로 추가한다.
+// 출력: {"type":"tool","tool":"file_read","arguments":{"path":"값"}}
+func buildArgExample(toolName string, schema map[string]any) string {
+	props, _ := schema["properties"].(map[string]any)
+	required, _ := schema["required"].([]any)
+
+	requiredSet := map[string]bool{}
+	for _, r := range required {
+		if k, ok := r.(string); ok {
+			requiredSet[k] = true
+		}
+	}
+
+	parts := make([]string, 0, len(required)+2)
+	for _, r := range required {
+		key, ok := r.(string)
+		if !ok {
+			continue
+		}
+		parts = append(parts, fmt.Sprintf(`%q:%s`, key, inferExampleValue(props, key)))
+	}
+
+	optCount := 0
+	for k := range props {
+		if requiredSet[k] || optCount >= 2 {
+			continue
+		}
+		parts = append(parts, fmt.Sprintf(`%q:%s`, k, inferExampleValue(props, k)))
+		optCount++
+	}
+
+	return fmt.Sprintf(`{"type":"tool","tool":%q,"arguments":{%s}}`, toolName, strings.Join(parts, ","))
+}
+
+// inferExampleValue는 JSON Schema property에서 예시 값을 추론한다.
+func inferExampleValue(props map[string]any, key string) string {
+	if props == nil {
+		return `"값"`
+	}
+	prop, _ := props[key].(map[string]any)
+	switch prop["type"] {
+	case "integer", "number":
+		return "0"
+	case "boolean":
+		return "false"
+	}
+	if desc, _ := prop["description"].(string); strings.Contains(desc, "YYYYMMDD") {
+		return `"20250520"`
+	}
+	return `"값"`
+}
+
 func truncate(s string, max int) string {
 	if max <= 0 || len(s) <= max {
 		return s
@@ -182,7 +268,7 @@ func truncate(s string, max int) string {
 	return s[:max] + "...(truncated)"
 }
 
-func writeEntry(b *strings.Builder, entry *Entry, maxContent int) {
+func writeEntry(b *strings.Builder, entry *Entry) {
 	b.WriteString(entry.Role)
 	if entry.Name != "" {
 		b.WriteByte('[')
@@ -190,7 +276,7 @@ func writeEntry(b *strings.Builder, entry *Entry, maxContent int) {
 		b.WriteByte(']')
 	}
 	b.WriteString(": ")
-	b.WriteString(truncate(entry.Content, maxContent))
+	b.WriteString(entry.Content)
 	b.WriteByte('\n')
 }
 

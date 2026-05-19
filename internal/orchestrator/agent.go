@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -94,6 +95,16 @@ func (a *Agent) RunDetailedWithHooks(ctx context.Context, userPrompt string, hoo
 	var usage UsageMetrics
 	startTime := time.Now()
 
+	if isToolListQuery(userPrompt) {
+		msg := buildToolListMessage(a.Registry.Specs())
+		a.Memory.Add("assistant", "", msg)
+		usage.DurationMS = time.Since(startTime).Milliseconds()
+		if hooks.OnUsage != nil {
+			hooks.OnUsage(usage)
+		}
+		return RunResult{Message: msg, Traces: traces, Usage: usage}, nil
+	}
+
 	if route, ok := preRoute(userPrompt, a.WorkDir); ok {
 		result, err := a.executeTool(ctx, 0, route, hooks)
 		if err == nil {
@@ -124,7 +135,10 @@ func (a *Agent) RunDetailedWithHooks(ctx context.Context, userPrompt string, hoo
 			modelTrace.Reason = "JSON 파싱 실패"
 			traces = append(traces, modelTrace)
 			a.Logger.Debug("orchestrator parse fallback", "step", step, "error", err)
-			a.Memory.Add("assistant", "", "model parse error: "+raw)
+			if raw != "" {
+				a.Memory.Add("assistant", "", raw)
+			}
+			a.Memory.Add("system", "", "JSON만 출력: {\"type\":\"final\",\"message\":\"답변\"} 또는 {\"type\":\"tool\",\"tool\":\"이름\",\"arguments\":{}}")
 			if step == a.Config.MaxSteps {
 				return RunResult{Message: raw, Traces: traces}, nil
 			}
@@ -142,6 +156,16 @@ func (a *Agent) RunDetailedWithHooks(ctx context.Context, userPrompt string, hoo
 		traces = append(traces, modelTrace)
 		if act.Type == "final" {
 			message := strings.TrimSpace(act.Message)
+			toolDoneCount := 0
+			for _, t := range traces {
+				if t.Kind == "tool" {
+					toolDoneCount++
+				}
+			}
+			if toolDoneCount < 2 && isFakeIntentMessage(message) && step < a.Config.MaxSteps {
+				a.Memory.Add("system", "", "도구를 사용하려면 tool 형식으로 응답하세요: {\"type\":\"tool\",\"tool\":\"도구명\",\"arguments\":{...}}")
+				continue
+			}
 			if message == "" {
 				message = raw
 			}
@@ -176,6 +200,21 @@ func (a *Agent) RunDetailedWithHooks(ctx context.Context, userPrompt string, hoo
 			return RunResult{}, apperrors.New(apperrors.KindModel, "orchestrator.Run", "모델이 빈 도구명을 반환했습니다", nil)
 		}
 
+		// 동일 도구 반복 실패 차단
+		sameToolErrors := 0
+		for _, t := range traces {
+			if t.Kind == "tool" && t.Tool == act.Tool &&
+				strings.HasPrefix(t.Content, "tool error") {
+				sameToolErrors++
+			}
+		}
+		if sameToolErrors >= 2 {
+			a.Memory.Add("system", "", fmt.Sprintf(
+				"'%s' 도구가 %d번 실패했습니다. 이 도구 사용을 중단하고 지금까지의 결과로 final 응답을 작성하세요.",
+				act.Tool, sameToolErrors))
+			continue
+		}
+
 		act = enrichAction(act, userPrompt)
 		stepTraces, err := a.executeTool(ctx, step, act, hooks)
 		traces = append(traces, stepTraces...)
@@ -190,6 +229,7 @@ func (a *Agent) RunDetailedWithHooks(ctx context.Context, userPrompt string, hoo
 
 func (a *Agent) callModel(ctx context.Context, prompt string) (ollama.ChatResponse, error) {
 	var lastErr error
+	thinkOff := false
 	for attempt := 1; attempt <= 2; attempt++ {
 		stepCtx, cancel := context.WithTimeout(ctx, a.Config.Timeout())
 		resp, err := a.Client.Chat(stepCtx, ollama.ChatRequest{
@@ -199,6 +239,7 @@ func (a *Agent) callModel(ctx context.Context, prompt string) (ollama.ChatRespon
 				{Role: "user", Content: prompt},
 			},
 			Stream: false,
+			Think:  &thinkOff,
 		})
 		cancel()
 		if err == nil {
@@ -288,6 +329,16 @@ func (a *Agent) executeTool(ctx context.Context, step int, act action, hooks Run
 		}
 	}
 
+	if spec, ok := a.Registry.Spec(act.Tool); ok {
+		if missing := validateRequiredArgs(spec, act.Arguments); len(missing) != 0 {
+			fb := fmt.Sprintf("인자 누락 (%s): %s 필요. 올바른 형식: %s",
+				act.Tool, strings.Join(missing, ", "), buildMissingHint(act.Tool, missing))
+			a.Memory.Add("system", "", fb)
+			trace := Trace{Step: step, Kind: "tool", Tool: act.Tool, Arguments: act.Arguments, Content: fb}
+			return []Trace{trace}, apperrors.New(apperrors.KindModel, "orchestrator.executeTool", fb, nil)
+		}
+	}
+
 	a.notifyStatus(hooks, "도구 실행 중: "+act.Tool)
 	a.Memory.Add("assistant", "", fmt.Sprintf("tool request: %s %v", act.Tool, act.Arguments))
 	start := time.Now()
@@ -313,7 +364,11 @@ func (a *Agent) executeTool(ctx context.Context, step int, act action, hooks Run
 	if err != nil {
 		errText := "tool error: " + err.Error()
 		trace.Content = errText
-		a.Memory.Add("tool", act.Tool, errText)
+		feedback := errText
+		if spec, ok := a.Registry.Spec(act.Tool); ok {
+			feedback = errText + "\n올바른 인자 형식: " + buildSchemaHint(act.Tool, spec.InputSchema)
+		}
+		a.Memory.Add("tool", act.Tool, feedback)
 		return []Trace{trace}, err
 	}
 	summary := summarizer.Summarize(act.Tool, result)
@@ -326,6 +381,12 @@ func (a *Agent) streamFinalAnswerWithUsage(ctx context.Context, userPrompt, draf
 	stepCtx, cancel := context.WithTimeout(ctx, a.Config.Timeout())
 	defer cancel()
 
+	thinkOff := false
+	think := a.Config.Think
+	if think == nil {
+		think = &thinkOff
+	}
+
 	finalPrompt := a.Memory.BuildAnswerPrompt(userPrompt, draft)
 	var b strings.Builder
 	var usage UsageMetrics
@@ -336,7 +397,7 @@ func (a *Agent) streamFinalAnswerWithUsage(ctx context.Context, userPrompt, draf
 			{Role: "user", Content: finalPrompt},
 		},
 		Stream: true,
-		Think:  a.Config.Think,
+		Think:  think,
 	}, func(chunk ollama.ChatStreamResponse) error {
 		if chunk.Message.Thinking != "" && onThinking != nil {
 			return onThinking(chunk.Message.Thinking)
@@ -373,13 +434,42 @@ func (a *Agent) notifyStatus(hooks RunHooks, status string) {
 	}
 }
 
+func stripCodeFences(s string) string {
+	s = strings.TrimSpace(s)
+	for _, fence := range []string{"```json", "```"} {
+		if strings.HasPrefix(s, fence) {
+			s = strings.TrimPrefix(s, fence)
+			if idx := strings.LastIndex(s, "```"); idx >= 0 {
+				s = s[:idx]
+			}
+			return strings.TrimSpace(s)
+		}
+	}
+	return s
+}
+
 func parseAction(raw string) (action, error) {
+	raw = stripCodeFences(raw)
 	act := action{}
 	if err := json.Unmarshal([]byte(raw), &act); err == nil {
 		return act, nil
 	}
 
-	block, ok := extractFirstJSONObject(raw)
+	// 다중 JSON 블록이 있는 경우 tool 타입 우선, 없으면 final
+	all := extractAllJSONObjects(raw)
+	for _, a := range all {
+		if a.Type == "tool" {
+			return a, nil
+		}
+	}
+	for _, a := range all {
+		if a.Type == "final" {
+			return a, nil
+		}
+	}
+
+	// 폴백: 첫 번째 블록 그대로 파싱
+	block, ok := extractJSONObjectAt(raw, strings.Index(raw, "{"))
 	if !ok {
 		return action{}, apperrors.New(apperrors.KindModel, "orchestrator.parseAction", "JSON 블록을 찾지 못했습니다", nil)
 	}
@@ -389,12 +479,41 @@ func parseAction(raw string) (action, error) {
 	return act, nil
 }
 
+func extractAllJSONObjects(raw string) []action {
+	var results []action
+	pos := 0
+	for pos < len(raw) {
+		idx := strings.Index(raw[pos:], "{")
+		if idx < 0 {
+			break
+		}
+		start := pos + idx
+		block, ok := extractJSONObjectAt(raw, start)
+		if !ok {
+			pos = start + 1
+			continue
+		}
+		var act action
+		if err := json.Unmarshal([]byte(block), &act); err == nil && act.Type != "" {
+			results = append(results, act)
+		}
+		pos = start + len(block)
+	}
+	return results
+}
+
 func extractFirstJSONObject(raw string) (string, bool) {
 	start := strings.Index(raw, "{")
 	if start < 0 {
 		return "", false
 	}
+	return extractJSONObjectAt(raw, start)
+}
 
+func extractJSONObjectAt(raw string, start int) (string, bool) {
+	if start < 0 || start >= len(raw) {
+		return "", false
+	}
 	depth := 0
 	inString := false
 	escaped := false
@@ -460,21 +579,147 @@ func preRoute(prompt, workDir string) (action, bool) {
 }
 
 func enrichAction(act action, userPrompt string) action {
-	tool := strings.ToLower(strings.TrimSpace(act.Tool))
-	if tool != "file_read" && tool != "fileread" && tool != "read_file" {
-		return act
-	}
 	if act.Arguments == nil {
 		act.Arguments = map[string]any{}
 	}
-	if _, ok := act.Arguments["path"]; ok {
-		return act
-	}
-	lower := strings.ToLower(userPrompt)
-	if strings.Contains(lower, "readme.md") {
-		act.Arguments["path"] = "README.md"
+	tool := strings.ToLower(strings.TrimSpace(act.Tool))
+	switch tool {
+	case "file_read", "fileread", "read_file":
+		if _, ok := act.Arguments["path"]; !ok {
+			if strings.Contains(strings.ToLower(userPrompt), "readme.md") {
+				act.Arguments["path"] = "README.md"
+			}
+		}
+	case "grep_search", "grepsearch", "grep":
+		if _, ok := act.Arguments["pattern"]; !ok {
+			if kw := extractKeyword(userPrompt); kw != "" {
+				act.Arguments["pattern"] = kw
+			}
+		}
 	}
 	return act
+}
+
+var (
+	reQuoted  = regexp.MustCompile(`"([^"]+)"`)
+	reBacktick = regexp.MustCompile("`([^`]+)`")
+)
+
+func extractKeyword(prompt string) string {
+	for _, re := range []*regexp.Regexp{reQuoted, reBacktick} {
+		if m := re.FindStringSubmatch(prompt); len(m) > 1 {
+			return m[1]
+		}
+	}
+	return ""
+}
+
+var fakeIntentPatterns = []string{
+	"도구를 사용", "api를 이용", "api를 사용",
+	"확인하겠습니다", "조회하겠습니다", "검색하겠습니다",
+	"호출하겠습니다", "가져오겠습니다", "불러오겠습니다",
+	"확인합니다", "조회합니다", "검색합니다",
+	"호출합니다", "가져옵니다", "사용합니다",
+	"알아보겠습니다", "살펴보겠습니다", "알아봅니다",
+	// 과거형
+	"조회했습니다", "확인했습니다", "검색했습니다",
+	"불러왔습니다", "가져왔습니다", "호출했습니다",
+}
+
+func isFakeIntentMessage(msg string) bool {
+	lower := strings.ToLower(msg)
+	for _, p := range fakeIntentPatterns {
+		if strings.Contains(lower, p) {
+			return true
+		}
+	}
+	return false
+}
+
+func validateRequiredArgs(spec tools.Spec, args map[string]any) []string {
+	req, ok := spec.InputSchema["required"].([]any)
+	if !ok {
+		return nil
+	}
+	var missing []string
+	for _, r := range req {
+		key, ok := r.(string)
+		if !ok {
+			continue
+		}
+		v, exists := args[key]
+		if !exists {
+			missing = append(missing, key)
+			continue
+		}
+		if s, ok := v.(string); ok && strings.TrimSpace(s) == "" {
+			missing = append(missing, key)
+		}
+	}
+	return missing
+}
+
+func buildMissingHint(toolName string, missing []string) string {
+	parts := make([]string, 0, len(missing))
+	for _, k := range missing {
+		parts = append(parts, fmt.Sprintf(`%q:"값"`, k))
+	}
+	return fmt.Sprintf(`{"type":"tool","tool":%q,"arguments":{%s}}`, toolName, strings.Join(parts, ","))
+}
+
+func isToolListQuery(prompt string) bool {
+	lower := strings.ToLower(prompt)
+	for _, kw := range []string{
+		"도구 목록", "tool 목록", "mcp 도구", "사용 가능한 도구",
+		"어떤 도구", "도구 리스트", "도구 종류",
+	} {
+		if strings.Contains(lower, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+func buildToolListMessage(specs []tools.Spec) string {
+	var b strings.Builder
+	b.WriteString("사용 가능한 도구 목록:\n\n")
+	for i := range specs {
+		b.WriteString("- ")
+		b.WriteString(specs[i].Name)
+		b.WriteString(": ")
+		desc := specs[i].Description
+		if len([]rune(desc)) > 60 {
+			desc = string([]rune(desc)[:60]) + "…"
+		}
+		b.WriteString(desc)
+		b.WriteByte('\n')
+	}
+	return b.String()
+}
+
+// buildSchemaHint는 도구 에러 피드백용 인자 형식 힌트를 생성한다.
+func buildSchemaHint(toolName string, schema map[string]any) string {
+	props, _ := schema["properties"].(map[string]any)
+	required, _ := schema["required"].([]any)
+	parts := make([]string, 0, len(required)+2)
+	seen := map[string]bool{}
+	for _, r := range required {
+		k, ok := r.(string)
+		if !ok {
+			continue
+		}
+		parts = append(parts, fmt.Sprintf(`%q:"값"`, k))
+		seen[k] = true
+	}
+	added := 0
+	for k := range props {
+		if seen[k] || added >= 2 {
+			continue
+		}
+		parts = append(parts, fmt.Sprintf(`%q:"값"`, k))
+		added++
+	}
+	return fmt.Sprintf(`{"type":"tool","tool":%q,"arguments":{%s}}`, toolName, strings.Join(parts, ","))
 }
 
 func (a *Agent) normalizeRequestedTool(name string) string {
