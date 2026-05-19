@@ -70,7 +70,7 @@ func (m *Manager) BuildPrompt(userPrompt string, specs []tools.Spec, evidence []
 		b.WriteString("RAG 근거:\n")
 		for i := range evidence {
 			match := &evidence[i]
-			fmt.Fprintf(&b, "[%d] %s:%d-%d kind=%s score=%d\n%s\n", i+1, match.Path, match.StartLine, match.EndLine, match.Kind, match.Score, truncate(match.Content, 500))
+			writeMatch(&b, i+1, match)
 		}
 		b.WriteString("\n")
 	}
@@ -79,7 +79,13 @@ func (m *Manager) BuildPrompt(userPrompt string, specs []tools.Spec, evidence []
 		b.WriteString("사용 가능한 도구:\n")
 		for i := range specs {
 			spec := &specs[i]
-			fmt.Fprintf(&b, "- %s (%s): %s\n", spec.Name, spec.Source, spec.Description)
+			b.WriteString("- ")
+			b.WriteString(spec.Name)
+			b.WriteString(" (")
+			b.WriteString(spec.Source)
+			b.WriteString("): ")
+			b.WriteString(spec.Description)
+			b.WriteByte('\n')
 		}
 		b.WriteString("\n")
 	}
@@ -87,19 +93,14 @@ func (m *Manager) BuildPrompt(userPrompt string, specs []tools.Spec, evidence []
 	if len(m.entries) > 0 {
 		b.WriteString("최근 대화/도구 로그:\n")
 		for i := range m.entries {
-			entry := &m.entries[i]
-			if entry.Name != "" {
-				fmt.Fprintf(&b, "%s[%s]: %s\n", entry.Role, entry.Name, truncate(entry.Content, 800))
-			} else {
-				fmt.Fprintf(&b, "%s: %s\n", entry.Role, truncate(entry.Content, 800))
-			}
+			writeEntry(&b, &m.entries[i], 800)
 		}
 		b.WriteString("\n")
 	}
 
 	b.WriteString("현재 사용자 요청:\n")
 	b.WriteString(userPrompt)
-	
+
 	prompt := b.String()
 	if len(prompt) <= m.budget {
 		return prompt
@@ -125,12 +126,7 @@ func (m *Manager) BuildAnswerPrompt(userPrompt, draft string) string {
 	if len(m.entries) > 0 {
 		b.WriteString("최근 대화/도구 로그:\n")
 		for i := range m.entries {
-			entry := &m.entries[i]
-			if entry.Name != "" {
-				fmt.Fprintf(&b, "%s[%s]: %s\n", entry.Role, entry.Name, truncate(entry.Content, 800))
-			} else {
-				fmt.Fprintf(&b, "%s: %s\n", entry.Role, truncate(entry.Content, 800))
-			}
+			writeEntry(&b, &m.entries[i], 800)
 		}
 		b.WriteString("\n")
 	}
@@ -154,7 +150,6 @@ func (m *Manager) BuildAnswerPrompt(userPrompt, draft string) string {
 	return answerPrompt[len(answerPrompt)-m.budget:]
 }
 
-
 func (m *Manager) compact() {
 	if len(m.entries) <= m.recentLimit {
 		return
@@ -175,7 +170,9 @@ func (m *Manager) compact() {
 	} else {
 		m.summary = truncate(m.summary+"\n"+summaryBlock, m.budget/2)
 	}
-	m.entries = append([]Entry{}, m.entries[len(m.entries)-m.recentLimit:]...)
+	start := len(m.entries) - m.recentLimit
+	copy(m.entries, m.entries[start:])
+	m.entries = m.entries[:m.recentLimit]
 }
 
 func truncate(s string, max int) string {
@@ -183,4 +180,20 @@ func truncate(s string, max int) string {
 		return s
 	}
 	return s[:max] + "...(truncated)"
+}
+
+func writeEntry(b *strings.Builder, entry *Entry, maxContent int) {
+	b.WriteString(entry.Role)
+	if entry.Name != "" {
+		b.WriteByte('[')
+		b.WriteString(entry.Name)
+		b.WriteByte(']')
+	}
+	b.WriteString(": ")
+	b.WriteString(truncate(entry.Content, maxContent))
+	b.WriteByte('\n')
+}
+
+func writeMatch(b *strings.Builder, index int, match *rag.Match) {
+	fmt.Fprintf(b, "[%d] %s:%d-%d kind=%s score=%d\n%s\n", index, match.Path, match.StartLine, match.EndLine, match.Kind, match.Score, truncate(match.Content, 500))
 }

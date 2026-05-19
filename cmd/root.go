@@ -96,10 +96,11 @@ func initializeRuntime(cmd *cobra.Command) error {
 	}
 
 	runtime := &app.Runtime{
-		Config:  cfg,
-		Logger:  logger.With("trace_id", traceID),
-		TraceID: traceID,
-		WorkDir: workDir,
+		Config:    cfg,
+		Logger:    logger.With("trace_id", traceID),
+		TraceID:   traceID,
+		WorkDir:   workDir,
+		ShowTrace: rootState.ShowTrace,
 	}
 
 	runtime.Logger.Debug("runtime initialized",

@@ -9,10 +9,11 @@ import (
 )
 
 type Runtime struct {
-	Config  config.Config
-	Logger  *slog.Logger
-	TraceID string
-	WorkDir string
+	Config    config.Config
+	Logger    *slog.Logger
+	TraceID   string
+	WorkDir   string
+	ShowTrace bool
 }
 
 type runtimeContextKey struct{}

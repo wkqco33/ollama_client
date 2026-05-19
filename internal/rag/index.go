@@ -17,6 +17,8 @@ import (
 	"ollama_client/internal/apperrors"
 )
 
+const defaultSearchCandidateLimit = 24
+
 type Chunk struct {
 	Path      string `json:"path"`
 	StartLine int    `json:"start_line"`
@@ -53,6 +55,11 @@ func Update(idx Index, root string) (Index, error) {
 	if idx.Metadata == nil {
 		idx.Metadata = make(map[string]FileMetadata)
 	}
+	existingChunks := make(map[string][]Chunk, len(idx.Metadata))
+	for i := range idx.Chunks {
+		chunk := idx.Chunks[i]
+		existingChunks[chunk.Path] = append(existingChunks[chunk.Path], chunk)
+	}
 
 	type task struct {
 		rel  string
@@ -65,7 +72,6 @@ func Update(idx Index, root string) (Index, error) {
 
 	var mu sync.Mutex
 	newChunks := make([]Chunk, 0, len(idx.Chunks))
-	processedFiles := make(map[string]bool)
 	newMetadata := make(map[string]FileMetadata)
 
 	// 워커 풀 시작
@@ -86,11 +92,7 @@ func Update(idx Index, root string) (Index, error) {
 				var fileChunks []Chunk
 				if exists && meta.ModTime == t.info.ModTime().Unix() && meta.Size == t.info.Size() {
 					// 파일이 변경되지 않았으므로 기존 청크 유지
-					for _, c := range idx.Chunks {
-						if c.Path == t.rel {
-							fileChunks = append(fileChunks, c)
-						}
-					}
+					fileChunks = append(fileChunks, existingChunks[t.rel]...)
 				} else {
 					// 파일이 변경되었거나 새로 추가됨
 					data, err := os.ReadFile(t.path)
@@ -154,10 +156,6 @@ func Update(idx Index, root string) (Index, error) {
 			}
 
 			rel, _ := filepath.Rel(root, path)
-			mu.Lock()
-			processedFiles[rel] = true
-			mu.Unlock()
-
 			info, err := d.Info()
 			if err != nil {
 				return nil
@@ -180,7 +178,6 @@ func Update(idx Index, root string) (Index, error) {
 	idx.Metadata = newMetadata
 	return idx, nil
 }
-
 
 func Load(path string) (Index, error) {
 	data, err := os.ReadFile(path)
@@ -212,54 +209,93 @@ func (idx Index) Save(path string) error {
 }
 
 func (idx Index) Search(query string, limit int) []Match {
-	tokens := tokenize(query)
-	if len(tokens) == 0 || limit <= 0 {
+	search := newSearchQuery(query)
+	if len(search.tokens) == 0 || limit <= 0 {
 		return nil
 	}
 
-	matches := make([]Match, 0, limit)
-	for _, chunk := range idx.Chunks {
-		match := buildMatch(chunk, tokens, query)
-		if match.Score == 0 {
+	candidateLimit := limit
+	if candidateLimit < defaultSearchCandidateLimit {
+		candidateLimit = defaultSearchCandidateLimit
+	}
+	scored := make([]scoredChunk, 0, minInt(len(idx.Chunks), candidateLimit))
+	for i := range idx.Chunks {
+		chunk := idx.Chunks[i]
+		score := scoreChunk(chunk, search)
+		if score == 0 {
 			continue
 		}
-		matches = append(matches, match)
+		scored = append(scored, scoredChunk{chunk: chunk, score: score})
 	}
 
-	sort.Slice(matches, func(i, j int) bool {
-		if matches[i].Score == matches[j].Score {
-			return matches[i].Path < matches[j].Path
+	sort.Slice(scored, func(i, j int) bool {
+		if scored[i].score == scored[j].score {
+			return scored[i].chunk.Path < scored[j].chunk.Path
 		}
-		return matches[i].Score > matches[j].Score
+		return scored[i].score > scored[j].score
 	})
-	if len(matches) > limit {
-		matches = matches[:limit]
+	if len(scored) > limit {
+		scored = scored[:limit]
+	}
+
+	matches := make([]Match, 0, len(scored))
+	for i := range scored {
+		chunk := scored[i].chunk
+		content, start, end := compressEvidence(chunk, search)
+		matches = append(matches, Match{
+			Path:      chunk.Path,
+			StartLine: start,
+			EndLine:   end,
+			Kind:      chunk.Kind,
+			Content:   content,
+			Score:     scored[i].score,
+		})
 	}
 	return matches
 }
 
-func buildMatch(chunk Chunk, tokens []string, query string) Match {
+type searchQuery struct {
+	lower  string
+	tokens []string
+}
+
+type scoredChunk struct {
+	chunk Chunk
+	score int
+}
+
+func newSearchQuery(query string) searchQuery {
+	lower := strings.ToLower(query)
+	return searchQuery{
+		lower:  lower,
+		tokens: tokenizeLower(lower),
+	}
+}
+
+func scoreChunk(chunk Chunk, search searchQuery) int {
 	text := strings.ToLower(chunk.Content)
 	path := strings.ToLower(chunk.Path)
 	score := 0
-	
-	lowerQuery := strings.ToLower(query)
+
 	// 전체 쿼리 일치 (가장 높은 가중치)
-	if strings.Contains(text, lowerQuery) {
+	if strings.Contains(text, search.lower) {
 		score += 10
 	}
-	if strings.Contains(path, lowerQuery) {
+	if strings.Contains(path, search.lower) {
 		score += 15
 	}
 
 	// 개별 토큰 일치
-	for _, token := range tokens {
+	for _, token := range search.tokens {
+		if !strings.Contains(text, token) && !strings.Contains(path, token) {
+			continue
+		}
 		count := strings.Count(text, token)
 		if count > 5 {
 			count = 5 // 개별 토큰 과다 반복 점수 제한
 		}
 		score += count
-		
+
 		if strings.Contains(path, token) {
 			score += 5
 		}
@@ -274,20 +310,15 @@ func buildMatch(chunk Chunk, tokens []string, query string) Match {
 		// 코드는 정의부나 중요 키워드가 포함될 가능성이 높으므로 약간의 보너스
 		score += 2
 	}
-
-	content, start, end := compressEvidence(chunk, tokens, query)
-	return Match{
-		Path:      chunk.Path,
-		StartLine: start,
-		EndLine:   end,
-		Kind:      chunk.Kind,
-		Content:   content,
-		Score:     score,
-	}
+	return score
 }
 
 func tokenize(query string) []string {
-	raw := strings.Fields(strings.ToLower(query))
+	return tokenizeLower(strings.ToLower(query))
+}
+
+func tokenizeLower(lower string) []string {
+	raw := strings.Fields(lower)
 	out := make([]string, 0, len(raw))
 	for _, token := range raw {
 		token = strings.Trim(token, " \t\r\n.,:;!?()[]{}<>\"'")
@@ -321,18 +352,20 @@ func chunkSizeForPath(path string) int {
 	}
 }
 
-func compressEvidence(chunk Chunk, tokens []string, query string) (string, int, int) {
+func compressEvidence(chunk Chunk, search searchQuery) (string, int, int) {
 	lines := strings.Split(chunk.Content, "\n")
 	bestLine := -1
 	bestScore := 0
-	lowerQuery := strings.ToLower(query)
 	for i, line := range lines {
 		lower := strings.ToLower(line)
 		score := 0
-		if strings.Contains(lower, lowerQuery) {
+		if strings.Contains(lower, search.lower) {
 			score += 4
 		}
-		for _, token := range tokens {
+		for _, token := range search.tokens {
+			if !strings.Contains(lower, token) {
+				continue
+			}
 			score += strings.Count(lower, token)
 		}
 		if score > bestScore {

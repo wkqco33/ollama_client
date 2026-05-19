@@ -222,7 +222,7 @@ func (a *Agent) executeTool(ctx context.Context, step int, act action, hooks Run
 			}
 		}
 		if !allowed {
-			return nil, fmt.Errorf("tool '%s' is not in the allowed list", act.Tool)
+			return nil, apperrors.New(apperrors.KindTool, "orchestrator.executeTool", "허용된 도구 목록에 없는 도구입니다: "+act.Tool, nil)
 		}
 	}
 
@@ -231,7 +231,7 @@ func (a *Agent) executeTool(ctx context.Context, step int, act action, hooks Run
 		if cmd, ok := act.Arguments["command"].(string); ok {
 			for _, pattern := range a.Config.BlockedShellPatterns {
 				if strings.Contains(cmd, pattern) {
-					return nil, fmt.Errorf("shell command contains blocked pattern: %s", pattern)
+					return nil, apperrors.New(apperrors.KindTool, "orchestrator.executeTool", "차단된 셸 명령 패턴이 포함되어 있습니다: "+pattern, nil)
 				}
 			}
 		}
@@ -246,7 +246,7 @@ func (a *Agent) executeTool(ctx context.Context, step int, act action, hooks Run
 			path = filepath.Clean(path)
 			rel, err := filepath.Rel(a.WorkDir, path)
 			if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-				return nil, fmt.Errorf("security violation: tool '%s' attempted to access path outside work directory: %s", act.Tool, path)
+				return nil, apperrors.New(apperrors.KindTool, "orchestrator.executeTool", "작업 디렉터리 밖 경로 접근이 차단되었습니다: "+path, nil)
 			}
 		}
 	}
@@ -262,7 +262,7 @@ func (a *Agent) executeTool(ctx context.Context, step int, act action, hooks Run
 				}
 			}
 			if !allowed {
-				return nil, fmt.Errorf("security violation: URL domain is not in the allowed list: %s", u)
+				return nil, apperrors.New(apperrors.KindTool, "orchestrator.executeTool", "허용된 HTTP 도메인 목록에 없는 URL입니다: "+u, nil)
 			}
 		}
 	}
@@ -283,7 +283,7 @@ func (a *Agent) executeTool(ctx context.Context, step int, act action, hooks Run
 				Content:   "사용자에 의해 도구 실행이 거부되었습니다.",
 			}
 			a.Memory.Add("tool", act.Tool, trace.Content)
-			return []Trace{trace}, fmt.Errorf("tool execution denied by user")
+			return []Trace{trace}, apperrors.New(apperrors.KindTool, "orchestrator.executeTool", "도구 실행이 사용자에 의해 거부되었습니다", nil)
 		}
 	}
 

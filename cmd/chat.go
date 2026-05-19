@@ -15,6 +15,7 @@ import (
 	"ollama_client/internal/app"
 	"ollama_client/internal/apperrors"
 	"ollama_client/internal/ollama"
+	"ollama_client/internal/orchestrator"
 	"ollama_client/internal/prompt"
 	"ollama_client/internal/session"
 	"ollama_client/internal/ui"
@@ -30,26 +31,16 @@ func newChatCmd() *cobra.Command {
 		Short: "Ollama 모델과 스트리밍 채팅을 실행합니다",
 		Args:  cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			runtime, err := app.RuntimeFromContext(cmd.Context())
+			sessionCtx, err := prepareCommandSession(cmd, sessionID, forkSession, "chat")
 			if err != nil {
 				return err
 			}
-
-			if strings.TrimSpace(runtime.Config.Model) == "" {
-				return apperrors.New(apperrors.KindConfig, "cmd.chat", "모델 이름이 비어 있습니다. --model 또는 config init으로 설정하세요", nil)
-			}
-
-			client := ollama.NewClient(runtime.Config.Host, runtime.Config.Timeout(), runtime.Logger)
-			terminal := ui.NewTerminal(cmd.OutOrStdout(), cmd.ErrOrStderr(), !runtime.Config.Debug)
-			store := session.NewStore(runtime.Config.SessionDir)
-			record, history, err := prepareSessionRecord(store, sessionID, forkSession, "chat", runtime.Config.Model, runtime.WorkDir, runtime.TraceID)
-			if err != nil {
-				return err
-			}
+			runtime := sessionCtx.Runtime
+			client := newOllamaClient(runtime)
 			prompts := prompt.Load(runtime.Config)
 
-			messages := make([]ollama.Message, 0, len(history)+2)
-			for _, msg := range history {
+			messages := make([]ollama.Message, 0, len(sessionCtx.History)+2)
+			for _, msg := range sessionCtx.History {
 				switch msg.Role {
 				case "system", "user", "assistant":
 					messages = append(messages, ollama.Message{Role: msg.Role, Content: msg.Content})
@@ -58,7 +49,7 @@ func newChatCmd() *cobra.Command {
 
 			if systemPrompt != "" {
 				messages = append(messages, ollama.Message{Role: "system", Content: systemPrompt})
-			} else if len(history) == 0 && strings.TrimSpace(prompts.ChatSystem) != "" {
+			} else if len(sessionCtx.History) == 0 && strings.TrimSpace(prompts.ChatSystem) != "" {
 				messages = append(messages, ollama.Message{Role: "system", Content: prompts.ChatSystem})
 			}
 
@@ -68,12 +59,12 @@ func newChatCmd() *cobra.Command {
 				if err != nil {
 					return err
 				}
-				return runChatStep(cmd, client, terminal, store, record, &messages, userPrompt, runtime)
+				return runChatStep(cmd, client, sessionCtx.Terminal, sessionCtx.Store, sessionCtx.Record, &messages, userPrompt, runtime)
 			}
 
 			// 인터랙티브 REPL 모드
 			fmt.Fprintln(cmd.OutOrStdout(), "Ollama 인터랙티브 채팅 모드 (종료: exit, quit, Ctrl+C)")
-			
+
 			historyFile := filepath.Join(runtime.Config.SessionDir, ".chat_history")
 			rl, err := readline.NewEx(&readline.Config{
 				Prompt:          "> ",
@@ -91,7 +82,7 @@ func newChatCmd() *cobra.Command {
 				if err != nil { // io.EOF included
 					break
 				}
-				
+
 				input := strings.TrimSpace(line)
 				if input == "" {
 					continue
@@ -100,8 +91,8 @@ func newChatCmd() *cobra.Command {
 					break
 				}
 
-				if err := runChatStep(cmd, client, terminal, store, record, &messages, input, runtime); err != nil {
-					terminal.WriteErrorLine("에러: " + err.Error())
+				if err := runChatStep(cmd, client, sessionCtx.Terminal, sessionCtx.Store, sessionCtx.Record, &messages, input, runtime); err != nil {
+					sessionCtx.Terminal.WriteErrorLine("에러: " + err.Error())
 				}
 			}
 			return nil
@@ -163,8 +154,14 @@ func runChatStep(cmd *cobra.Command, client *ollama.Client, terminal *ui.Termina
 	}
 
 	duration := time.Since(startTime).Milliseconds()
-	fmt.Fprintf(cmd.ErrOrStderr(), "[Stats] Prompt: %d, Eval: %d, Total: %d, Max: %d, Time: %dms\n", 
-		promptTokens, evalTokens, promptTokens+evalTokens, runtime.Config.ContextCharBudget, duration)
+	if err := writeUsageStats(cmd.ErrOrStderr(), orchestrator.UsageMetrics{
+		PromptTokens: promptTokens,
+		EvalTokens:   evalTokens,
+		TotalTokens:  promptTokens + evalTokens,
+		DurationMS:   duration,
+	}, runtime.Config.ContextCharBudget, false); err != nil {
+		return err
+	}
 
 	assistantMsg := responseBuilder.String()
 	*messages = append(*messages, ollama.Message{Role: "assistant", Content: assistantMsg})

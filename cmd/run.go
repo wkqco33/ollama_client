@@ -12,10 +12,8 @@ import (
 	"github.com/spf13/cobra"
 
 	"ollama_client/internal/app"
-	"ollama_client/internal/apperrors"
 	"ollama_client/internal/mcp"
 	"ollama_client/internal/memory"
-	"ollama_client/internal/ollama"
 	"ollama_client/internal/orchestrator"
 	"ollama_client/internal/prompt"
 	"ollama_client/internal/rag"
@@ -32,16 +30,12 @@ func newRunCmd() *cobra.Command {
 		Short: "도구/RAG/MCP를 포함한 에이전트 실행",
 		Args:  cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			runtime, err := app.RuntimeFromContext(cmd.Context())
+			sessionCtx, err := prepareCommandSession(cmd, sessionID, forkSession, "run")
 			if err != nil {
 				return err
 			}
-
-			if strings.TrimSpace(runtime.Config.Model) == "" {
-				return apperrors.New(apperrors.KindConfig, "cmd.run", "모델 이름이 비어 있습니다. --model 또는 config init으로 설정하세요", nil)
-			}
-
-			client := ollama.NewClient(runtime.Config.Host, runtime.Config.Timeout(), runtime.Logger)
+			runtime := sessionCtx.Runtime
+			client := newOllamaClient(runtime)
 			registry := tools.NewRegistry(tools.Builtin(runtime.Config)...)
 			manager := mcp.NewManager(runtime.Config, runtime.Logger)
 			defer manager.Close()
@@ -68,16 +62,9 @@ func newRunCmd() *cobra.Command {
 				Prompts:  prompts,
 			}
 
-			store := session.NewStore(runtime.Config.SessionDir)
-			record, history, err := prepareSessionRecord(store, sessionID, forkSession, "run", runtime.Config.Model, runtime.WorkDir, runtime.TraceID)
-			if err != nil {
-				return err
-			}
-			for _, msg := range history {
+			for _, msg := range sessionCtx.History {
 				mem.Import(msg.Role, msg.Name, msg.Content)
 			}
-
-			terminal := ui.NewTerminal(cmd.OutOrStdout(), cmd.ErrOrStderr(), !runtime.Config.Debug)
 
 			// 인자가 있거나 파이프로 입력이 들어오면 단발성 실행
 			if len(args) > 0 || isPiped(cmd.InOrStdin()) {
@@ -85,7 +72,7 @@ func newRunCmd() *cobra.Command {
 				if err != nil {
 					return err
 				}
-				return runAgentStep(cmd, agent, terminal, store, record, userPrompt, runtime)
+				return runAgentStep(cmd, agent, sessionCtx.Terminal, sessionCtx.Store, sessionCtx.Record, userPrompt, runtime)
 			}
 
 			// 인터랙티브 REPL 모드
@@ -115,8 +102,8 @@ func newRunCmd() *cobra.Command {
 					break
 				}
 
-				if err := runAgentStep(cmd, agent, terminal, store, record, input, runtime); err != nil {
-					terminal.WriteErrorLine("에러: " + err.Error())
+				if err := runAgentStep(cmd, agent, sessionCtx.Terminal, sessionCtx.Store, sessionCtx.Record, input, runtime); err != nil {
+					sessionCtx.Terminal.WriteErrorLine("에러: " + err.Error())
 				}
 			}
 			return nil
@@ -169,13 +156,15 @@ func runAgentStep(cmd *cobra.Command, agent *orchestrator.Agent, terminal *ui.Te
 		}
 	}
 
-	if rootState.ShowTrace {
-		fmt.Fprintln(cmd.ErrOrStderr(), formatTraceSummary(runResult.Traces))
+	if runtime.ShowTrace {
+		if err := writeTraceSummary(cmd.ErrOrStderr(), runResult.Traces); err != nil {
+			return err
+		}
 	}
 
-	// 토큰 사용량 정보 출력
-	fmt.Fprintf(cmd.ErrOrStderr(), "\n[Stats] Prompt: %d, Eval: %d, Total: %d, Max: %d, Time: %dms\n",
-		runResult.Usage.PromptTokens, runResult.Usage.EvalTokens, runResult.Usage.TotalTokens, runtime.Config.ContextCharBudget, runResult.Usage.DurationMS)
+	if err := writeUsageStats(cmd.ErrOrStderr(), runResult.Usage, runtime.Config.ContextCharBudget, true); err != nil {
+		return err
+	}
 
 	return nil
 }

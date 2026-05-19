@@ -2,10 +2,16 @@ package cmd
 
 import (
 	"fmt"
+	"io"
 	"strings"
 
 	"ollama_client/internal/orchestrator"
 )
+
+func writeTraceSummary(w io.Writer, traces []orchestrator.Trace) error {
+	_, err := fmt.Fprintln(w, formatTraceSummary(traces))
+	return err
+}
 
 func formatTraceSummary(traces []orchestrator.Trace) string {
 	lines := []string{"== trace =="}
