@@ -14,6 +14,7 @@ import (
 	"ollama_client/internal/benchmark"
 	"ollama_client/internal/orchestrator"
 	"ollama_client/internal/session"
+	"ollama_client/internal/ui"
 )
 
 func newSessionCmd() *cobra.Command {
@@ -31,6 +32,7 @@ func newSessionCmd() *cobra.Command {
 
 func newSessionListCmd() *cobra.Command {
 	var limit int
+	var interactive bool
 	cmd := &cobra.Command{
 		Use:   "list",
 		Short: "최근 세션 목록을 출력합니다",
@@ -44,15 +46,44 @@ func newSessionListCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			payload, err := json.MarshalIndent(items, "", "  ")
+
+			if !interactive {
+				payload, err := json.MarshalIndent(items, "", "  ")
+				if err != nil {
+					return err
+				}
+				_, err = fmt.Fprintln(cmd.OutOrStdout(), string(payload))
+				return err
+			}
+
+			// 인터랙티브 모드
+			terminal := ui.NewTerminal(cmd.OutOrStdout(), cmd.ErrOrStderr(), false)
+			displayItems := make([]string, len(items))
+			for i, item := range items {
+				displayItems[i] = fmt.Sprintf("[%s] %s (%s)", item.ID[:8], item.Command, item.UpdatedAt.Format("2006-01-02 15:04:05"))
+			}
+
+			idx, err := terminal.SelectFromList("최근 세션 목록", displayItems)
+			if err != nil {
+				return err
+			}
+
+			selected := items[idx]
+			record, err := store.Load(selected.ID)
+			if err != nil {
+				return err
+			}
+
+			payload, err := json.MarshalIndent(record, "", "  ")
 			if err != nil {
 				return err
 			}
 			_, err = fmt.Fprintln(cmd.OutOrStdout(), string(payload))
-			return err
+			return nil
 		},
 	}
 	cmd.Flags().IntVar(&limit, "limit", 20, "출력할 세션 수")
+	cmd.Flags().BoolVarP(&interactive, "interactive", "i", false, "인터랙티브 모드로 세션 선택")
 	return cmd
 }
 

@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -58,11 +59,62 @@ type Manager struct {
 }
 
 func NewManager(cfg config.Config, logger *slog.Logger) *Manager {
-	return &Manager{
+	m := &Manager{
 		Config:    cfg,
 		Logger:    logger,
 		CachePath: config.DefaultMCPCachePath(cfg.Path),
 		clients:   map[string]*client{},
+	}
+	m.discoverServers()
+	return m
+}
+
+func (m *Manager) discoverServers() {
+	var configPath string
+	home, _ := os.UserHomeDir()
+	
+	// OS별 Claude Desktop MCP 설정 경로 (일반적인 위치)
+	// Windows: %APPDATA%\Claude\claude_desktop_config.json
+	// macOS: ~/Library/Application Support/Claude/claude_desktop_config.json
+	// Linux: ~/.config/Claude/claude_desktop_config.json (비공식이나 관례적)
+	
+	paths := []string{
+		filepath.Join(home, "Library", "Application Support", "Claude", "claude_desktop_config.json"),
+		filepath.Join(home, ".config", "Claude", "claude_desktop_config.json"),
+	}
+	
+	for _, p := range paths {
+		if _, err := os.Stat(p); err == nil {
+			configPath = p
+			break
+		}
+	}
+
+	if configPath == "" {
+		return
+	}
+
+	data, err := os.ReadFile(configPath)
+	if err != nil {
+		return
+	}
+
+	var payload struct {
+		MCPServers map[string]config.MCPServerConfig `json:"mcpServers"`
+	}
+	if err := json.Unmarshal(data, &payload); err != nil {
+		return
+	}
+
+	if m.Config.MCPServers == nil {
+		m.Config.MCPServers = make(map[string]config.MCPServerConfig)
+	}
+
+	for name, cfg := range payload.MCPServers {
+		if _, exists := m.Config.MCPServers[name]; !exists {
+			m.Logger.Debug("discovered MCP server from Claude config", "server", name)
+			m.Config.MCPServers[name] = cfg
+		}
 	}
 }
 
@@ -71,7 +123,14 @@ func (m *Manager) ServerNames() []string {
 	for name := range m.Config.MCPServers {
 		names = append(names, name)
 	}
-	sortStrings(names)
+	sort.Slice(names, func(i, j int) bool {
+		pi := m.Config.MCPServers[names[i]].Priority
+		pj := m.Config.MCPServers[names[j]].Priority
+		if pi != pj {
+			return pi > pj
+		}
+		return names[i] < names[j]
+	})
 	return names
 }
 

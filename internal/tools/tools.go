@@ -156,6 +156,7 @@ func normalizeToolName(name string) string {
 func Builtin(config config.Config) []Tool {
 	return []Tool{
 		FileReadTool{},
+		FileWriteTool{},
 		GrepSearchTool{},
 		ShellRunTool{},
 		HTTPFetchTool{},
@@ -307,6 +308,60 @@ func (FileReadTool) Call(_ context.Context, inv Invocation) (Result, error) {
 			"path":  resolved,
 			"type":  "file",
 			"bytes": len(data),
+		},
+	}, nil
+}
+
+type FileWriteTool struct{}
+
+type fileWriteArgs struct {
+	Path    string `json:"path"`
+	Content string `json:"content"`
+}
+
+func (FileWriteTool) Spec() Spec {
+	return Spec{
+		Name:        "file_write",
+		Description: "작업 디렉터리 내부에 파일을 생성하거나 덮어씁니다",
+		Source:      "local",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"path":    map[string]any{"type": "string"},
+				"content": map[string]any{"type": "string"},
+			},
+			"required": []string{"path", "content"},
+		},
+	}
+}
+
+func (FileWriteTool) Call(_ context.Context, inv Invocation) (Result, error) {
+	args := fileWriteArgs{}
+	if err := DecodeArgs(inv.RawArgs, &args); err != nil {
+		return Result{}, err
+	}
+	if args.Path == "" {
+		return Result{}, apperrors.New(apperrors.KindTool, "tools.FileWriteTool", "path가 비어 있습니다", nil)
+	}
+
+	resolved, err := resolvePath(inv.WorkDir, args.Path)
+	if err != nil {
+		return Result{}, err
+	}
+
+	if err := os.MkdirAll(filepath.Dir(resolved), 0o755); err != nil {
+		return Result{}, apperrors.New(apperrors.KindTool, "tools.FileWriteTool", "디렉터리를 생성하지 못했습니다", err)
+	}
+
+	if err := os.WriteFile(resolved, []byte(args.Content), 0o644); err != nil {
+		return Result{}, apperrors.New(apperrors.KindTool, "tools.FileWriteTool", "파일을 저장하지 못했습니다", err)
+	}
+
+	return Result{
+		Content: "파일이 성공적으로 저장되었습니다.",
+		Meta: map[string]any{
+			"path":  resolved,
+			"bytes": len(args.Content),
 		},
 	}, nil
 }

@@ -19,6 +19,7 @@ import (
 	"ollama_client/internal/orchestrator"
 	"ollama_client/internal/prompt"
 	"ollama_client/internal/rag"
+	"ollama_client/internal/session"
 	"ollama_client/internal/tools"
 )
 
@@ -31,7 +32,55 @@ func newBenchmarkCmd() *cobra.Command {
 	cmd.AddCommand(newBenchmarkRunCmd())
 	cmd.AddCommand(newBenchmarkCompareCmd())
 	cmd.AddCommand(newBenchmarkGateCmd())
+	cmd.AddCommand(newBenchmarkGenerateCmd())
 	return cmd
+}
+
+func newBenchmarkGenerateCmd() *cobra.Command {
+	var limit int
+	return &cobra.Command{
+		Use:   "generate [output-path]",
+		Short: "최근 세션들로부터 벤치마크 케이스를 자동 생성합니다",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			runtime, err := app.RuntimeFromContext(cmd.Context())
+			if err != nil {
+				return err
+			}
+			store := session.NewStore(runtime.Config.SessionDir)
+			items, err := store.List(limit)
+			if err != nil {
+				return err
+			}
+
+			suite := benchmark.Suite{
+				Name:  "auto-generated-" + time.Now().Format("20060102"),
+				Cases: make([]benchmark.Case, 0),
+			}
+
+			for _, item := range items {
+				record, err := store.Load(item.ID)
+				if err != nil {
+					continue
+				}
+				promptText := lastPrompt(record)
+				if promptText == "" || len(promptText) < 10 {
+					continue
+				}
+
+				suite.Cases = append(suite.Cases, benchmark.Case{
+					Name:   fmt.Sprintf("session-%s", item.ID[:8]),
+					Prompt: promptText,
+				})
+			}
+
+			payload, err := json.MarshalIndent(suite, "", "  ")
+			if err != nil {
+				return err
+			}
+			return os.WriteFile(args[0], append(payload, '\n'), 0o644)
+		},
+	}
 }
 
 func newBenchmarkInitCmd() *cobra.Command {

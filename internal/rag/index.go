@@ -20,8 +20,15 @@ type Chunk struct {
 	Content   string `json:"content"`
 }
 
+type FileMetadata struct {
+	ModTime int64  `json:"mod_time"`
+	Size    int64  `json:"size"`
+	Hash    string `json:"hash,omitempty"`
+}
+
 type Index struct {
-	Chunks []Chunk `json:"chunks"`
+	Chunks   []Chunk                 `json:"chunks"`
+	Metadata map[string]FileMetadata `json:"metadata,omitempty"`
 }
 
 type Match struct {
@@ -34,7 +41,17 @@ type Match struct {
 }
 
 func Build(root string) (Index, error) {
-	chunks := make([]Chunk, 0, 128)
+	return Update(Index{Metadata: make(map[string]FileMetadata)}, root)
+}
+
+func Update(idx Index, root string) (Index, error) {
+	if idx.Metadata == nil {
+		idx.Metadata = make(map[string]FileMetadata)
+	}
+
+	newChunks := make([]Chunk, 0, len(idx.Chunks))
+	processedFiles := make(map[string]bool)
+
 	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -50,6 +67,26 @@ func Build(root string) (Index, error) {
 			return nil
 		}
 
+		rel, _ := filepath.Rel(root, path)
+		processedFiles[rel] = true
+
+		info, err := d.Info()
+		if err != nil {
+			return nil
+		}
+
+		meta, exists := idx.Metadata[rel]
+		if exists && meta.ModTime == info.ModTime().Unix() && meta.Size == info.Size() {
+			// 파일이 변경되지 않았으므로 기존 청크 유지
+			for _, c := range idx.Chunks {
+				if c.Path == rel {
+					newChunks = append(newChunks, c)
+				}
+			}
+			return nil
+		}
+
+		// 파일이 변경되었거나 새로 추가됨
 		data, err := os.ReadFile(path)
 		if err != nil {
 			return nil
@@ -57,6 +94,7 @@ func Build(root string) (Index, error) {
 		if !utf8.Valid(data) {
 			return nil
 		}
+
 		lines := strings.Split(string(data), "\n")
 		chunkLines := chunkSizeForPath(path)
 		for i := 0; i < len(lines); i += chunkLines {
@@ -69,8 +107,7 @@ func Build(root string) (Index, error) {
 			if content == "" {
 				continue
 			}
-			rel, _ := filepath.Rel(root, path)
-			chunks = append(chunks, Chunk{
+			newChunks = append(newChunks, Chunk{
 				Path:      rel,
 				StartLine: i + 1,
 				EndLine:   end,
@@ -78,12 +115,32 @@ func Build(root string) (Index, error) {
 				Content:   content,
 			})
 		}
+
+		// 메타데이터 업데이트
+		idx.Metadata[rel] = FileMetadata{
+			ModTime: info.ModTime().Unix(),
+			Size:    info.Size(),
+		}
 		return nil
 	})
+
 	if err != nil {
-		return Index{}, apperrors.New(apperrors.KindIO, "rag.Build", "RAG 인덱스를 생성하지 못했습니다", err)
+		return Index{}, apperrors.New(apperrors.KindIO, "rag.Update", "RAG 인덱스를 업데이트하지 못했습니다", err)
 	}
-	return Index{Chunks: chunks}, nil
+
+	// 삭제된 파일에 대한 메타데이터 및 청크 정리
+	for rel := range idx.Metadata {
+		if !processedFiles[rel] {
+			delete(idx.Metadata, rel)
+		}
+	}
+	// 만약 삭제된 파일이 있다면 newChunks를 다시 필터링해야 할 수도 있지만, 
+	// 위의 WalkDir 과정에서 이미 존재하지 않는 파일의 청크는 추가되지 않았으므로 
+	// 별도의 필터링은 필요 없습니다. 단, 기존 chunks에서 가져오는 로직을 주의해야 합니다.
+	// 위 로직에서는 processedFiles에 있는 것만 newChunks에 추가되므로 안전합니다.
+
+	idx.Chunks = newChunks
+	return idx, nil
 }
 
 func Load(path string) (Index, error) {
@@ -146,16 +203,39 @@ func buildMatch(chunk Chunk, tokens []string, query string) Match {
 	text := strings.ToLower(chunk.Content)
 	path := strings.ToLower(chunk.Path)
 	score := 0
+	
+	lowerQuery := strings.ToLower(query)
+	// 전체 쿼리 일치 (가장 높은 가중치)
+	if strings.Contains(text, lowerQuery) {
+		score += 10
+	}
+	if strings.Contains(path, lowerQuery) {
+		score += 15
+	}
+
+	// 개별 토큰 일치
 	for _, token := range tokens {
-		score += strings.Count(text, token)
-		score += strings.Count(path, token) * 2
+		count := strings.Count(text, token)
+		if count > 5 {
+			count = 5 // 개별 토큰 과다 반복 점수 제한
+		}
+		score += count
+		
+		if strings.Contains(path, token) {
+			score += 5
+		}
 	}
-	if strings.Contains(text, strings.ToLower(query)) {
-		score += 3
+
+	// 가중치 보정: 파일 타입 및 중요도
+	if chunk.Kind == "document" {
+		if strings.Contains(path, "readme") || strings.Contains(path, "guide") {
+			score += 5
+		}
+	} else if chunk.Kind == "code" {
+		// 코드는 정의부나 중요 키워드가 포함될 가능성이 높으므로 약간의 보너스
+		score += 2
 	}
-	if chunk.Kind == "document" && strings.Contains(strings.ToLower(query), "readme") && strings.Contains(path, "readme") {
-		score += 4
-	}
+
 	content, start, end := compressEvidence(chunk, tokens, query)
 	return Match{
 		Path:      chunk.Path,

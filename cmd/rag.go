@@ -35,14 +35,24 @@ func newRAGIndexCmd() *cobra.Command {
 			if len(args) > 0 {
 				root = args[0]
 			}
-			idx, err := rag.Build(root)
+
+			// 기존 인덱스 로드 시도
+			idx, err := rag.Load(runtime.Config.RAGIndexPath)
+			if err != nil {
+				// 로드 실패 시 새로 생성
+				idx, err = rag.Build(root)
+			} else {
+				// 로드 성공 시 증분 업데이트
+				idx, err = rag.Update(idx, root)
+			}
+
 			if err != nil {
 				return err
 			}
 			if err := idx.Save(runtime.Config.RAGIndexPath); err != nil {
 				return err
 			}
-			_, err = fmt.Fprintf(cmd.OutOrStdout(), "RAG 인덱스를 저장했습니다: %s (%d chunks)\n", runtime.Config.RAGIndexPath, len(idx.Chunks))
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "RAG 인덱스를 갱신했습니다: %s (%d chunks)\n", runtime.Config.RAGIndexPath, len(idx.Chunks))
 			return err
 		},
 	}

@@ -5,8 +5,11 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
+	"time"
 
+	"github.com/chzyer/readline"
 	"github.com/spf13/cobra"
 
 	"ollama_client/internal/app"
@@ -32,10 +35,6 @@ func newChatCmd() *cobra.Command {
 				return err
 			}
 
-			userPrompt, err := resolvePrompt(args, cmd.InOrStdin())
-			if err != nil {
-				return err
-			}
 			if strings.TrimSpace(runtime.Config.Model) == "" {
 				return apperrors.New(apperrors.KindConfig, "cmd.chat", "모델 이름이 비어 있습니다. --model 또는 config init으로 설정하세요", nil)
 			}
@@ -48,6 +47,7 @@ func newChatCmd() *cobra.Command {
 				return err
 			}
 			prompts := prompt.Load(runtime.Config)
+
 			messages := make([]ollama.Message, 0, len(history)+2)
 			for _, msg := range history {
 				switch msg.Role {
@@ -55,68 +55,55 @@ func newChatCmd() *cobra.Command {
 					messages = append(messages, ollama.Message{Role: msg.Role, Content: msg.Content})
 				}
 			}
-			appendMessage(store, record, "user", "", userPrompt, nil)
+
 			if systemPrompt != "" {
-				messages = append(messages, ollama.Message{
-					Role:    "system",
-					Content: systemPrompt,
-				})
+				messages = append(messages, ollama.Message{Role: "system", Content: systemPrompt})
 			} else if len(history) == 0 && strings.TrimSpace(prompts.ChatSystem) != "" {
-				messages = append(messages, ollama.Message{
-					Role:    "system",
-					Content: prompts.ChatSystem,
-				})
+				messages = append(messages, ollama.Message{Role: "system", Content: prompts.ChatSystem})
 			}
-			messages = append(messages, ollama.Message{
-				Role:    "user",
-				Content: userPrompt,
-			})
 
-			ctx, cancel := context.WithTimeout(cmd.Context(), runtime.Config.Timeout())
-			defer cancel()
+			// 인자가 있거나 파이프로 입력이 들어오면 단발성 실행
+			if len(args) > 0 || isPiped(cmd.InOrStdin()) {
+				userPrompt, err := resolvePrompt(args, cmd.InOrStdin())
+				if err != nil {
+					return err
+				}
+				return runChatStep(cmd, client, terminal, store, record, &messages, userPrompt, runtime)
+			}
 
-			runtime.Logger.Debug("chat started",
-				"prompt_chars", len(userPrompt),
-				"system_prompt_chars", len(systemPrompt),
-			)
-			terminal.StartStatus("모델 응답 대기 중")
-			defer terminal.StopStatus()
-
-			var wroteOutput bool
-			var responseBuilder strings.Builder
-			err = client.ChatStream(ctx, ollama.ChatRequest{
-				Model:    runtime.Config.Model,
-				Messages: messages,
-				Stream:   true,
-			}, func(chunk ollama.ChatStreamResponse) error {
-				if chunk.Message.Content == "" {
-					if chunk.Done && wroteOutput {
-						_, writeErr := fmt.Fprintln(cmd.OutOrStdout())
-						return writeErr
-					}
-					return nil
-				}
-
-				if !wroteOutput {
-					terminal.StopStatus()
-				}
-				wroteOutput = true
-				responseBuilder.WriteString(chunk.Message.Content)
-				if writeErr := terminal.WriteOutput(chunk.Message.Content); writeErr != nil {
-					return writeErr
-				}
-				if chunk.Done {
-					_, writeErr := fmt.Fprintln(cmd.OutOrStdout())
-					return writeErr
-				}
-				return nil
+			// 인터랙티브 REPL 모드
+			fmt.Fprintln(cmd.OutOrStdout(), "Ollama 인터랙티브 채팅 모드 (종료: exit, quit, Ctrl+C)")
+			
+			historyFile := filepath.Join(runtime.Config.SessionDir, ".chat_history")
+			rl, err := readline.NewEx(&readline.Config{
+				Prompt:          "> ",
+				HistoryFile:     historyFile,
+				InterruptPrompt: "^C",
+				EOFPrompt:       "exit",
 			})
 			if err != nil {
 				return err
 			}
+			defer rl.Close()
 
-			runtime.Logger.Debug("chat finished")
-			appendMessage(store, record, "assistant", "", responseBuilder.String(), map[string]any{"trace_id": runtime.TraceID})
+			for {
+				line, err := rl.Readline()
+				if err != nil { // io.EOF included
+					break
+				}
+				
+				input := strings.TrimSpace(line)
+				if input == "" {
+					continue
+				}
+				if input == "exit" || input == "quit" {
+					break
+				}
+
+				if err := runChatStep(cmd, client, terminal, store, record, &messages, input, runtime); err != nil {
+					terminal.WriteErrorLine("에러: " + err.Error())
+				}
+			}
 			return nil
 		},
 	}
@@ -125,6 +112,86 @@ func newChatCmd() *cobra.Command {
 	cmd.Flags().StringVar(&sessionID, "session", "", "이어갈 세션 ID")
 	cmd.Flags().BoolVar(&forkSession, "fork-session", false, "기존 세션을 복제해 새 세션으로 실행")
 	return cmd
+}
+
+func runChatStep(cmd *cobra.Command, client *ollama.Client, terminal *ui.Terminal, store *session.Store, record *session.Record, messages *[]ollama.Message, userPrompt string, runtime *app.Runtime) error {
+	appendMessage(store, record, "user", "", userPrompt, nil)
+	*messages = append(*messages, ollama.Message{
+		Role:    "user",
+		Content: userPrompt,
+	})
+
+	ctx, cancel := context.WithTimeout(cmd.Context(), runtime.Config.Timeout())
+	defer cancel()
+
+	runtime.Logger.Debug("chat step started", "prompt_chars", len(userPrompt))
+	terminal.StartStatus("모델 응답 대기 중")
+	defer terminal.StopStatus()
+
+	var wroteOutput bool
+	var responseBuilder strings.Builder
+	var promptTokens, evalTokens int
+	startTime := time.Now()
+
+	err := client.ChatStream(ctx, ollama.ChatRequest{
+		Model:    runtime.Config.Model,
+		Messages: *messages,
+		Stream:   true,
+	}, func(chunk ollama.ChatStreamResponse) error {
+		if chunk.Message.Content != "" {
+			if !wroteOutput {
+				terminal.StopStatus()
+			}
+			wroteOutput = true
+			responseBuilder.WriteString(chunk.Message.Content)
+			if err := terminal.WriteOutput(chunk.Message.Content); err != nil {
+				return err
+			}
+		}
+		if chunk.Done {
+			promptTokens = chunk.PromptEvalCount
+			evalTokens = chunk.EvalCount
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+
+	if wroteOutput {
+		fmt.Fprintln(cmd.OutOrStdout())
+	}
+
+	duration := time.Since(startTime).Milliseconds()
+	fmt.Fprintf(cmd.ErrOrStderr(), "[Stats] Prompt: %d, Eval: %d, Total: %d, Time: %dms\n", 
+		promptTokens, evalTokens, promptTokens+evalTokens, duration)
+
+	assistantMsg := responseBuilder.String()
+	*messages = append(*messages, ollama.Message{Role: "assistant", Content: assistantMsg})
+	appendMessage(store, record, "assistant", "", assistantMsg, map[string]any{"trace_id": runtime.TraceID})
+	return nil
+}
+
+func isPiped(in io.Reader) bool {
+	if f, ok := in.(*os.File); ok {
+		stat, err := f.Stat()
+		if err != nil {
+			return false
+		}
+		return (stat.Mode() & os.ModeCharDevice) == 0
+	}
+	return false
+}
+
+func readInput(in io.Reader) (string, error) {
+	var line string
+	if _, err := fmt.Fscanln(in, &line); err != nil {
+		if err.Error() == "unexpected newline" {
+			return "", nil
+		}
+		return "", err
+	}
+	return line, nil
 }
 
 func resolvePrompt(args []string, in io.Reader) (string, error) {

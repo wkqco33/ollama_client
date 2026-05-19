@@ -16,9 +16,10 @@ const defaultContextCharBudget = 12000
 const defaultToolMaxOutputBytes = 12000
 
 type MCPServerConfig struct {
-	Command string            `json:"command"`
-	Args    []string          `json:"args,omitempty"`
-	Env     map[string]string `json:"env,omitempty"`
+	Command  string            `json:"command"`
+	Args     []string          `json:"args,omitempty"`
+	Env      map[string]string `json:"env,omitempty"`
+	Priority int               `json:"priority,omitempty"`
 }
 
 type Config struct {
@@ -34,6 +35,11 @@ type Config struct {
 	ShellPolicy           string                     `json:"shell_policy,omitempty"`
 	HTTPPolicy            string                     `json:"http_policy,omitempty"`
 	MCPPolicy             string                     `json:"mcp_policy,omitempty"`
+	AllowedTools          []string                   `json:"allowed_tools,omitempty"`
+	BlockedShellPatterns  []string                   `json:"blocked_shell_patterns,omitempty"`
+	WorkDirSandbox        bool                       `json:"work_dir_sandbox,omitempty"`
+	AllowedHTTPDomains    []string                   `json:"allowed_http_domains,omitempty"`
+	ToolAliases           map[string]string          `json:"tool_aliases,omitempty"`
 	RAGIndexPath          string                     `json:"rag_index_path,omitempty"`
 	SessionDir            string                     `json:"session_dir,omitempty"`
 	BenchmarkDir          string                     `json:"benchmark_dir,omitempty"`
@@ -57,6 +63,11 @@ func Default() Config {
 		ShellPolicy:           "allow",
 		HTTPPolicy:            "allow",
 		MCPPolicy:             "allow",
+		AllowedTools:          []string{},
+		BlockedShellPatterns:  []string{"rm -rf /", "mkfs", "dd if="},
+		WorkDirSandbox:        true,
+		AllowedHTTPDomains:    []string{},
+		ToolAliases:           map[string]string{},
 		SessionDir:            "",
 		BenchmarkDir:          "",
 		PromptTemplateDir:     "",

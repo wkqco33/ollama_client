@@ -49,14 +49,24 @@ type Trace struct {
 	DurationMS int64          `json:"duration_ms,omitempty"`
 }
 
+type UsageMetrics struct {
+	PromptTokens int   `json:"prompt_tokens"`
+	EvalTokens   int   `json:"eval_tokens"`
+	TotalTokens  int   `json:"total_tokens"`
+	DurationMS   int64 `json:"duration_ms"`
+}
+
 type RunResult struct {
-	Message string  `json:"message"`
-	Traces  []Trace `json:"traces"`
+	Message string       `json:"message"`
+	Traces  []Trace      `json:"traces"`
+	Usage   UsageMetrics `json:"usage"`
 }
 
 type RunHooks struct {
-	OnStatus     func(string)
-	OnFinalChunk func(string) error
+	OnStatus       func(string)
+	OnFinalChunk   func(string) error
+	OnToolApproval func(tool string, args map[string]any) (bool, error)
+	OnUsage        func(UsageMetrics)
 }
 
 func (a *Agent) Run(ctx context.Context, userPrompt string) (string, error) {
@@ -80,6 +90,8 @@ func (a *Agent) RunDetailedWithHooks(ctx context.Context, userPrompt string, hoo
 	a.notifyStatus(hooks, "RAG 근거 검색 중")
 	evidence := a.RAG.Search(userPrompt, 3)
 	traces := make([]Trace, 0, a.Config.MaxSteps*2)
+	var usage UsageMetrics
+	startTime := time.Now()
 
 	if route, ok := preRoute(userPrompt, a.WorkDir); ok {
 		result, err := a.executeTool(ctx, 0, route, hooks)
@@ -96,8 +108,12 @@ func (a *Agent) RunDetailedWithHooks(ctx context.Context, userPrompt string, hoo
 
 		resp, err := a.callModel(ctx, prompt)
 		if err != nil {
-			return RunResult{}, err
+			return RunResult{Traces: traces, Usage: usage}, err
 		}
+		usage.PromptTokens += resp.PromptEvalCount
+		usage.EvalTokens += resp.EvalCount
+		usage.TotalTokens = usage.PromptTokens + usage.EvalTokens
+
 		raw := strings.TrimSpace(resp.Message.Content)
 		a.Logger.Debug("orchestrator raw response", "step", step, "raw", raw)
 		modelTrace := Trace{Step: step, Kind: "model", Content: raw}
@@ -130,10 +146,13 @@ func (a *Agent) RunDetailedWithHooks(ctx context.Context, userPrompt string, hoo
 			}
 			if hooks.OnFinalChunk != nil {
 				a.notifyStatus(hooks, "최종 응답 생성 중")
-				streamed, err := a.streamFinalAnswer(ctx, userPrompt, message, hooks.OnFinalChunk)
+				streamed, finalUsage, err := a.streamFinalAnswerWithUsage(ctx, userPrompt, message, hooks.OnFinalChunk)
 				if err != nil {
-					return RunResult{}, err
+					return RunResult{Traces: traces, Usage: usage}, err
 				}
+				usage.PromptTokens += finalUsage.PromptTokens
+				usage.EvalTokens += finalUsage.EvalTokens
+				usage.TotalTokens = usage.PromptTokens + usage.EvalTokens
 				message = streamed
 				traces = append(traces, Trace{
 					Step:    step,
@@ -143,7 +162,11 @@ func (a *Agent) RunDetailedWithHooks(ctx context.Context, userPrompt string, hoo
 				})
 			}
 			a.Memory.Add("assistant", "", message)
-			return RunResult{Message: message, Traces: traces}, nil
+			usage.DurationMS = time.Since(startTime).Milliseconds()
+			if hooks.OnUsage != nil {
+				hooks.OnUsage(usage)
+			}
+			return RunResult{Message: message, Traces: traces, Usage: usage}, nil
 		}
 		if act.Type != "tool" {
 			return RunResult{Message: raw, Traces: traces}, nil
@@ -186,9 +209,84 @@ func (a *Agent) callModel(ctx context.Context, prompt string) (ollama.ChatRespon
 	}
 	return ollama.ChatResponse{}, lastErr
 }
-
 func (a *Agent) executeTool(ctx context.Context, step int, act action, hooks RunHooks) ([]Trace, error) {
-	act.Tool = normalizeRequestedTool(a.Registry, act.Tool)
+	act.Tool = a.normalizeRequestedTool(act.Tool)
+
+	// 보안 정책 검사: 도구 허용 목록 (Allowlist)
+	if len(a.Config.AllowedTools) > 0 {
+		allowed := false
+		for _, t := range a.Config.AllowedTools {
+			if strings.EqualFold(t, act.Tool) {
+				allowed = true
+				break
+			}
+		}
+		if !allowed {
+			return nil, fmt.Errorf("tool '%s' is not in the allowed list", act.Tool)
+		}
+	}
+
+	// 보안 정책 검사: 셸 명령 패턴 차단
+	if act.Tool == "shell_run" || act.Tool == "shell_exec" {
+		if cmd, ok := act.Arguments["command"].(string); ok {
+			for _, pattern := range a.Config.BlockedShellPatterns {
+				if strings.Contains(cmd, pattern) {
+					return nil, fmt.Errorf("shell command contains blocked pattern: %s", pattern)
+				}
+			}
+		}
+	}
+
+	// 보안 정책 검사: 작업 디렉터리 샌드박싱 (파일 관련 도구)
+	if a.Config.WorkDirSandbox && (strings.Contains(act.Tool, "file") || strings.Contains(act.Tool, "read") || strings.Contains(act.Tool, "write")) {
+		if path, ok := act.Arguments["path"].(string); ok {
+			if !filepath.IsAbs(path) {
+				path = filepath.Join(a.WorkDir, path)
+			}
+			path = filepath.Clean(path)
+			rel, err := filepath.Rel(a.WorkDir, path)
+			if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				return nil, fmt.Errorf("security violation: tool '%s' attempted to access path outside work directory: %s", act.Tool, path)
+			}
+		}
+	}
+
+	// 보안 정책 검사: HTTP 도메인 제한
+	if act.Tool == "http_fetch" && len(a.Config.AllowedHTTPDomains) > 0 {
+		if u, ok := act.Arguments["url"].(string); ok {
+			allowed := false
+			for _, domain := range a.Config.AllowedHTTPDomains {
+				if strings.Contains(u, domain) {
+					allowed = true
+					break
+				}
+			}
+			if !allowed {
+				return nil, fmt.Errorf("security violation: URL domain is not in the allowed list: %s", u)
+			}
+		}
+	}
+
+	if hooks.OnToolApproval != nil {
+		a.notifyStatus(hooks, "사용자 승인 대기 중: "+act.Tool)
+		approved, err := hooks.OnToolApproval(act.Tool, act.Arguments)
+		if err != nil {
+			return nil, err
+		}
+		if !approved {
+			trace := Trace{
+				Step:      step,
+				Kind:      "tool",
+				Tool:      act.Tool,
+				Arguments: act.Arguments,
+				Reason:    act.Reason,
+				Content:   "사용자에 의해 도구 실행이 거부되었습니다.",
+			}
+			a.Memory.Add("tool", act.Tool, trace.Content)
+			return []Trace{trace}, fmt.Errorf("tool execution denied by user")
+		}
+	}
+
 	a.notifyStatus(hooks, "도구 실행 중: "+act.Tool)
 	a.Memory.Add("assistant", "", fmt.Sprintf("tool request: %s %v", act.Tool, act.Arguments))
 	start := time.Now()
@@ -223,12 +321,13 @@ func (a *Agent) executeTool(ctx context.Context, step int, act action, hooks Run
 	return []Trace{trace}, nil
 }
 
-func (a *Agent) streamFinalAnswer(ctx context.Context, userPrompt, draft string, onChunk func(string) error) (string, error) {
+func (a *Agent) streamFinalAnswerWithUsage(ctx context.Context, userPrompt, draft string, onChunk func(string) error) (string, UsageMetrics, error) {
 	stepCtx, cancel := context.WithTimeout(ctx, a.Config.Timeout())
 	defer cancel()
 
 	finalPrompt := a.Memory.BuildAnswerPrompt(userPrompt, draft)
 	var b strings.Builder
+	var usage UsageMetrics
 	err := a.Client.ChatStream(stepCtx, ollama.ChatRequest{
 		Model: a.Config.Model,
 		Messages: []ollama.Message{
@@ -237,23 +336,30 @@ func (a *Agent) streamFinalAnswer(ctx context.Context, userPrompt, draft string,
 		},
 		Stream: true,
 	}, func(chunk ollama.ChatStreamResponse) error {
-		if chunk.Message.Content == "" {
-			return nil
+		if chunk.Message.Content != "" {
+			b.WriteString(chunk.Message.Content)
+			if err := onChunk(chunk.Message.Content); err != nil {
+				return err
+			}
 		}
-		b.WriteString(chunk.Message.Content)
-		return onChunk(chunk.Message.Content)
+		if chunk.Done {
+			usage.PromptTokens = chunk.PromptEvalCount
+			usage.EvalTokens = chunk.EvalCount
+			usage.TotalTokens = usage.PromptTokens + usage.EvalTokens
+		}
+		return nil
 	})
 	if err != nil {
-		return "", err
+		return "", usage, err
 	}
 	message := strings.TrimSpace(b.String())
 	if message == "" {
 		message = strings.TrimSpace(draft)
 	}
 	if message == "" {
-		return "", apperrors.New(apperrors.KindModel, "orchestrator.streamFinalAnswer", "최종 응답이 비어 있습니다", nil)
+		return "", usage, apperrors.New(apperrors.KindModel, "orchestrator.streamFinalAnswer", "최종 응답이 비어 있습니다", nil)
 	}
-	return message, nil
+	return message, usage, nil
 }
 
 func (a *Agent) notifyStatus(hooks RunHooks, status string) {
@@ -366,8 +472,15 @@ func enrichAction(act action, userPrompt string) action {
 	return act
 }
 
-func normalizeRequestedTool(registry *tools.Registry, name string) string {
-	if resolved, ok := registry.ResolveName(name); ok {
+func (a *Agent) normalizeRequestedTool(name string) string {
+	// 1. 모델별 별칭(Alias) 먼저 확인
+	if a.Config.ToolAliases != nil {
+		if resolved, ok := a.Config.ToolAliases[name]; ok {
+			return resolved
+		}
+	}
+
+	if resolved, ok := a.Registry.ResolveName(name); ok {
 		return resolved
 	}
 	return name
