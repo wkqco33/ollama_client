@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -117,6 +118,11 @@ func newBenchmarkRunCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+
+			if len(models) == 0 && strings.TrimSpace(runtime.Config.Model) == "" {
+				return apperrors.New(apperrors.KindConfig, "cmd.benchmarkRun", "모델 이름이 비어 있습니다. --benchmark-model 또는 --model, config init으로 설정하세요", nil)
+			}
+
 			suite, err := benchmark.LoadSuite(filePath)
 			if err != nil {
 				return err

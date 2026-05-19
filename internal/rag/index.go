@@ -1,13 +1,18 @@
 package rag
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
+	"sync"
 	"unicode/utf8"
+
+	"golang.org/x/sync/errgroup"
 
 	"ollama_client/internal/apperrors"
 )
@@ -49,99 +54,133 @@ func Update(idx Index, root string) (Index, error) {
 		idx.Metadata = make(map[string]FileMetadata)
 	}
 
+	type task struct {
+		rel  string
+		path string
+		info os.FileInfo
+	}
+
+	tasks := make(chan task, 128)
+	g, ctx := errgroup.WithContext(context.Background())
+
+	var mu sync.Mutex
 	newChunks := make([]Chunk, 0, len(idx.Chunks))
 	processedFiles := make(map[string]bool)
+	newMetadata := make(map[string]FileMetadata)
 
-	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		name := d.Name()
-		if strings.HasPrefix(name, ".") && path != root {
-			if d.IsDir() {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if d.IsDir() {
-			return nil
-		}
-
-		rel, _ := filepath.Rel(root, path)
-		processedFiles[rel] = true
-
-		info, err := d.Info()
-		if err != nil {
-			return nil
-		}
-
-		meta, exists := idx.Metadata[rel]
-		if exists && meta.ModTime == info.ModTime().Unix() && meta.Size == info.Size() {
-			// 파일이 변경되지 않았으므로 기존 청크 유지
-			for _, c := range idx.Chunks {
-				if c.Path == rel {
-					newChunks = append(newChunks, c)
+	// 워커 풀 시작
+	numWorkers := runtime.NumCPU()
+	for i := 0; i < numWorkers; i++ {
+		g.Go(func() error {
+			for t := range tasks {
+				select {
+				case <-ctx.Done():
+					return ctx.Err()
+				default:
 				}
+
+				mu.Lock()
+				meta, exists := idx.Metadata[t.rel]
+				mu.Unlock()
+
+				var fileChunks []Chunk
+				if exists && meta.ModTime == t.info.ModTime().Unix() && meta.Size == t.info.Size() {
+					// 파일이 변경되지 않았으므로 기존 청크 유지
+					for _, c := range idx.Chunks {
+						if c.Path == t.rel {
+							fileChunks = append(fileChunks, c)
+						}
+					}
+				} else {
+					// 파일이 변경되었거나 새로 추가됨
+					data, err := os.ReadFile(t.path)
+					if err != nil {
+						continue
+					}
+					if !utf8.Valid(data) {
+						continue
+					}
+
+					lines := strings.Split(string(data), "\n")
+					chunkLines := chunkSizeForPath(t.path)
+					for i := 0; i < len(lines); i += chunkLines {
+						end := i + chunkLines
+						if end > len(lines) {
+							end = len(lines)
+						}
+						content := strings.Join(lines[i:end], "\n")
+						content = strings.TrimSpace(content)
+						if content == "" {
+							continue
+						}
+						fileChunks = append(fileChunks, Chunk{
+							Path:      t.rel,
+							StartLine: i + 1,
+							EndLine:   end,
+							Kind:      kindForPath(t.path),
+							Content:   content,
+						})
+					}
+				}
+
+				mu.Lock()
+				newChunks = append(newChunks, fileChunks...)
+				newMetadata[t.rel] = FileMetadata{
+					ModTime: t.info.ModTime().Unix(),
+					Size:    t.info.Size(),
+				}
+				mu.Unlock()
 			}
 			return nil
-		}
+		})
+	}
 
-		// 파일이 변경되었거나 새로 추가됨
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return nil
-		}
-		if !utf8.Valid(data) {
-			return nil
-		}
-
-		lines := strings.Split(string(data), "\n")
-		chunkLines := chunkSizeForPath(path)
-		for i := 0; i < len(lines); i += chunkLines {
-			end := i + chunkLines
-			if end > len(lines) {
-				end = len(lines)
+	// 디렉터리 스캔
+	g.Go(func() error {
+		defer close(tasks)
+		return filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+			if err != nil {
+				return err
 			}
-			content := strings.Join(lines[i:end], "\n")
-			content = strings.TrimSpace(content)
-			if content == "" {
-				continue
+			name := d.Name()
+			if strings.HasPrefix(name, ".") && path != root {
+				if d.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
 			}
-			newChunks = append(newChunks, Chunk{
-				Path:      rel,
-				StartLine: i + 1,
-				EndLine:   end,
-				Kind:      kindForPath(path),
-				Content:   content,
-			})
-		}
+			if d.IsDir() {
+				return nil
+			}
 
-		// 메타데이터 업데이트
-		idx.Metadata[rel] = FileMetadata{
-			ModTime: info.ModTime().Unix(),
-			Size:    info.Size(),
-		}
-		return nil
+			rel, _ := filepath.Rel(root, path)
+			mu.Lock()
+			processedFiles[rel] = true
+			mu.Unlock()
+
+			info, err := d.Info()
+			if err != nil {
+				return nil
+			}
+
+			select {
+			case tasks <- task{rel: rel, path: path, info: info}:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+			return nil
+		})
 	})
 
-	if err != nil {
+	if err := g.Wait(); err != nil {
 		return Index{}, apperrors.New(apperrors.KindIO, "rag.Update", "RAG 인덱스를 업데이트하지 못했습니다", err)
 	}
 
-	// 삭제된 파일에 대한 메타데이터 및 청크 정리
-	for rel := range idx.Metadata {
-		if !processedFiles[rel] {
-			delete(idx.Metadata, rel)
-		}
-	}
-	// 만약 삭제된 파일이 있다면 newChunks를 다시 필터링해야 할 수도 있지만, 
-	// 위의 WalkDir 과정에서 이미 존재하지 않는 파일의 청크는 추가되지 않았으므로 
-	// 별도의 필터링은 필요 없습니다. 단, 기존 chunks에서 가져오는 로직을 주의해야 합니다.
-	// 위 로직에서는 processedFiles에 있는 것만 newChunks에 추가되므로 안전합니다.
-
 	idx.Chunks = newChunks
+	idx.Metadata = newMetadata
 	return idx, nil
 }
+
 
 func Load(path string) (Index, error) {
 	data, err := os.ReadFile(path)

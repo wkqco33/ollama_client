@@ -163,8 +163,8 @@ func runChatStep(cmd *cobra.Command, client *ollama.Client, terminal *ui.Termina
 	}
 
 	duration := time.Since(startTime).Milliseconds()
-	fmt.Fprintf(cmd.ErrOrStderr(), "[Stats] Prompt: %d, Eval: %d, Total: %d, Time: %dms\n", 
-		promptTokens, evalTokens, promptTokens+evalTokens, duration)
+	fmt.Fprintf(cmd.ErrOrStderr(), "[Stats] Prompt: %d, Eval: %d, Total: %d, Max: %d, Time: %dms\n", 
+		promptTokens, evalTokens, promptTokens+evalTokens, runtime.Config.ContextCharBudget, duration)
 
 	assistantMsg := responseBuilder.String()
 	*messages = append(*messages, ollama.Message{Role: "assistant", Content: assistantMsg})

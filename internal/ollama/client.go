@@ -1,10 +1,10 @@
 package ollama
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -97,20 +97,17 @@ func (c *Client) ChatStream(ctx context.Context, req ChatRequest, onChunk func(C
 		return apperrors.New(apperrors.KindModel, "ollama.ChatStream", "Ollama 서버가 오류를 반환했습니다: "+strings.TrimSpace(string(body)), nil)
 	}
 
-	scanner := bufio.NewScanner(resp.Body)
-	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
-
+	decoder := json.NewDecoder(resp.Body)
 	var chunks int
-	for scanner.Scan() {
-		line := bytes.TrimSpace(scanner.Bytes())
-		if len(line) == 0 {
-			continue
-		}
-
+	for {
 		var chunk ChatStreamResponse
-		if err := json.Unmarshal(line, &chunk); err != nil {
+		if err := decoder.Decode(&chunk); err != nil {
+			if errors.Is(err, io.EOF) {
+				break
+			}
 			return apperrors.New(apperrors.KindModel, "ollama.ChatStream", "Ollama 스트림 응답을 해석하지 못했습니다", err)
 		}
+
 		if chunk.Error != "" {
 			return apperrors.New(apperrors.KindModel, "ollama.ChatStream", chunk.Error, nil)
 		}
@@ -124,13 +121,10 @@ func (c *Client) ChatStream(ctx context.Context, req ChatRequest, onChunk func(C
 		}
 	}
 
-	if err := scanner.Err(); err != nil {
-		return apperrors.New(apperrors.KindModel, "ollama.ChatStream", "Ollama 스트림을 읽지 못했습니다", err)
-	}
-
 	c.logger.Debug("ollama stream completed", "chunks", chunks)
 	return nil
 }
+
 
 func (c *Client) Chat(ctx context.Context, req ChatRequest) (ChatResponse, error) {
 	payload, err := json.Marshal(req)

@@ -12,6 +12,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"ollama_client/internal/app"
+	"ollama_client/internal/apperrors"
 	"ollama_client/internal/mcp"
 	"ollama_client/internal/memory"
 	"ollama_client/internal/ollama"
@@ -34,6 +35,10 @@ func newRunCmd() *cobra.Command {
 			runtime, err := app.RuntimeFromContext(cmd.Context())
 			if err != nil {
 				return err
+			}
+
+			if strings.TrimSpace(runtime.Config.Model) == "" {
+				return apperrors.New(apperrors.KindConfig, "cmd.run", "모델 이름이 비어 있습니다. --model 또는 config init으로 설정하세요", nil)
 			}
 
 			client := ollama.NewClient(runtime.Config.Host, runtime.Config.Timeout(), runtime.Logger)
@@ -169,8 +174,8 @@ func runAgentStep(cmd *cobra.Command, agent *orchestrator.Agent, terminal *ui.Te
 	}
 
 	// 토큰 사용량 정보 출력
-	fmt.Fprintf(cmd.ErrOrStderr(), "\n[Stats] Prompt: %d, Eval: %d, Total: %d, Time: %dms\n",
-		runResult.Usage.PromptTokens, runResult.Usage.EvalTokens, runResult.Usage.TotalTokens, runResult.Usage.DurationMS)
+	fmt.Fprintf(cmd.ErrOrStderr(), "\n[Stats] Prompt: %d, Eval: %d, Total: %d, Max: %d, Time: %dms\n",
+		runResult.Usage.PromptTokens, runResult.Usage.EvalTokens, runResult.Usage.TotalTokens, runtime.Config.ContextCharBudget, runResult.Usage.DurationMS)
 
 	return nil
 }

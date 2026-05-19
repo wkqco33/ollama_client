@@ -4,7 +4,7 @@ APP_NAME := ollama-client
 BUILD_DIR := build
 BIN_PATH := $(BUILD_DIR)/$(APP_NAME)
 
-PREFIX ?= /usr/local
+PREFIX ?= ${HOME}/.local
 BINDIR ?= $(PREFIX)/bin
 DESTDIR ?=
 INSTALL_PATH := $(DESTDIR)$(BINDIR)/$(APP_NAME)

@@ -52,6 +52,8 @@ func (m *Manager) Import(role, name, content string) {
 
 func (m *Manager) BuildPrompt(userPrompt string, specs []tools.Spec, evidence []rag.Match, prompts prompt.Set) string {
 	var b strings.Builder
+	b.Grow(m.budget) // 예산만큼 미리 할당
+
 	b.WriteString("너는 로컬 CLI 에이전트다.\n")
 	if prompts.OrchestratorRules != "" {
 		b.WriteString(prompts.OrchestratorRules)
@@ -66,7 +68,8 @@ func (m *Manager) BuildPrompt(userPrompt string, specs []tools.Spec, evidence []
 
 	if len(evidence) > 0 {
 		b.WriteString("RAG 근거:\n")
-		for i, match := range evidence {
+		for i := range evidence {
+			match := &evidence[i]
 			fmt.Fprintf(&b, "[%d] %s:%d-%d kind=%s score=%d\n%s\n", i+1, match.Path, match.StartLine, match.EndLine, match.Kind, match.Score, truncate(match.Content, 500))
 		}
 		b.WriteString("\n")
@@ -74,7 +77,8 @@ func (m *Manager) BuildPrompt(userPrompt string, specs []tools.Spec, evidence []
 
 	if len(specs) > 0 {
 		b.WriteString("사용 가능한 도구:\n")
-		for _, spec := range specs {
+		for i := range specs {
+			spec := &specs[i]
 			fmt.Fprintf(&b, "- %s (%s): %s\n", spec.Name, spec.Source, spec.Description)
 		}
 		b.WriteString("\n")
@@ -82,7 +86,8 @@ func (m *Manager) BuildPrompt(userPrompt string, specs []tools.Spec, evidence []
 
 	if len(m.entries) > 0 {
 		b.WriteString("최근 대화/도구 로그:\n")
-		for _, entry := range m.entries {
+		for i := range m.entries {
+			entry := &m.entries[i]
 			if entry.Name != "" {
 				fmt.Fprintf(&b, "%s[%s]: %s\n", entry.Role, entry.Name, truncate(entry.Content, 800))
 			} else {
@@ -94,15 +99,19 @@ func (m *Manager) BuildPrompt(userPrompt string, specs []tools.Spec, evidence []
 
 	b.WriteString("현재 사용자 요청:\n")
 	b.WriteString(userPrompt)
+	
 	prompt := b.String()
 	if len(prompt) <= m.budget {
 		return prompt
 	}
+	// 예산을 초과하는 경우 뒤쪽(최신 내용) 유지
 	return prompt[len(prompt)-m.budget:]
 }
 
 func (m *Manager) BuildAnswerPrompt(userPrompt, draft string) string {
 	var b strings.Builder
+	b.Grow(m.budget)
+
 	b.WriteString("너는 로컬 CLI 어시스턴트다.\n")
 	b.WriteString("아래 메모리와 도구 결과를 바탕으로 최종 답변만 작성한다.\n")
 	b.WriteString("추측하지 말고, 확인된 근거 중심으로 한국어로 간결하게 답한다.\n\n")
@@ -115,7 +124,8 @@ func (m *Manager) BuildAnswerPrompt(userPrompt, draft string) string {
 
 	if len(m.entries) > 0 {
 		b.WriteString("최근 대화/도구 로그:\n")
-		for _, entry := range m.entries {
+		for i := range m.entries {
+			entry := &m.entries[i]
 			if entry.Name != "" {
 				fmt.Fprintf(&b, "%s[%s]: %s\n", entry.Role, entry.Name, truncate(entry.Content, 800))
 			} else {
@@ -129,9 +139,10 @@ func (m *Manager) BuildAnswerPrompt(userPrompt, draft string) string {
 	b.WriteString(userPrompt)
 	b.WriteString("\n\n")
 
-	if strings.TrimSpace(draft) != "" {
+	draft = strings.TrimSpace(draft)
+	if draft != "" {
 		b.WriteString("답변 초안:\n")
-		b.WriteString(strings.TrimSpace(draft))
+		b.WriteString(draft)
 		b.WriteString("\n\n")
 	}
 
@@ -142,6 +153,7 @@ func (m *Manager) BuildAnswerPrompt(userPrompt, draft string) string {
 	}
 	return answerPrompt[len(answerPrompt)-m.budget:]
 }
+
 
 func (m *Manager) compact() {
 	if len(m.entries) <= m.recentLimit {
