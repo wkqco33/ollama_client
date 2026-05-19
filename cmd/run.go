@@ -124,13 +124,26 @@ func runAgentStep(cmd *cobra.Command, agent *orchestrator.Agent, terminal *ui.Te
 	terminal.StartStatus("에이전트 실행 중")
 	defer terminal.StopStatus()
 
-	var streamed bool
+	var streamed, thinkingStarted bool
 	runResult, err := agent.RunDetailedWithHooks(ctx, userPrompt, orchestrator.RunHooks{
 		OnStatus: func(status string) {
 			terminal.UpdateStatus(status)
 		},
+		OnThinkingChunk: func(chunk string) error {
+			if !thinkingStarted {
+				thinkingStarted = true
+				terminal.StopStatus()
+				if err := terminal.WriteThinkingHeader(); err != nil {
+					return err
+				}
+			}
+			return terminal.WriteThinking(chunk)
+		},
 		OnFinalChunk: func(chunk string) error {
 			if !streamed {
+				if thinkingStarted {
+					_ = terminal.WriteThinkingEnd()
+				}
 				terminal.StopStatus()
 			}
 			streamed = true

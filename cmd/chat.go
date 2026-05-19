@@ -120,6 +120,7 @@ func runChatStep(cmd *cobra.Command, client *ollama.Client, terminal *ui.Termina
 	defer terminal.StopStatus()
 
 	var wroteOutput bool
+	var thinkingStarted, contentStarted bool
 	var responseBuilder strings.Builder
 	var promptTokens, evalTokens int
 	startTime := time.Now()
@@ -128,9 +129,24 @@ func runChatStep(cmd *cobra.Command, client *ollama.Client, terminal *ui.Termina
 		Model:    runtime.Config.Model,
 		Messages: *messages,
 		Stream:   true,
+		Think:    runtime.Config.Think,
 	}, func(chunk ollama.ChatStreamResponse) error {
+		if chunk.Message.Thinking != "" {
+			if !thinkingStarted {
+				thinkingStarted = true
+				terminal.StopStatus()
+				if err := terminal.WriteThinkingHeader(); err != nil {
+					return err
+				}
+			}
+			return terminal.WriteThinking(chunk.Message.Thinking)
+		}
 		if chunk.Message.Content != "" {
 			if !wroteOutput {
+				if thinkingStarted && !contentStarted {
+					contentStarted = true
+					_ = terminal.WriteThinkingEnd()
+				}
 				terminal.StopStatus()
 			}
 			wroteOutput = true

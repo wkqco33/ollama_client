@@ -63,10 +63,11 @@ type RunResult struct {
 }
 
 type RunHooks struct {
-	OnStatus       func(string)
-	OnFinalChunk   func(string) error
-	OnToolApproval func(tool string, args map[string]any) (bool, error)
-	OnUsage        func(UsageMetrics)
+	OnStatus        func(string)
+	OnFinalChunk    func(string) error
+	OnThinkingChunk func(string) error
+	OnToolApproval  func(tool string, args map[string]any) (bool, error)
+	OnUsage         func(UsageMetrics)
 }
 
 func (a *Agent) Run(ctx context.Context, userPrompt string) (string, error) {
@@ -146,7 +147,7 @@ func (a *Agent) RunDetailedWithHooks(ctx context.Context, userPrompt string, hoo
 			}
 			if hooks.OnFinalChunk != nil {
 				a.notifyStatus(hooks, "최종 응답 생성 중")
-				streamed, finalUsage, err := a.streamFinalAnswerWithUsage(ctx, userPrompt, message, hooks.OnFinalChunk)
+				streamed, finalUsage, err := a.streamFinalAnswerWithUsage(ctx, userPrompt, message, hooks.OnFinalChunk, hooks.OnThinkingChunk)
 				if err != nil {
 					return RunResult{Traces: traces, Usage: usage}, err
 				}
@@ -321,7 +322,7 @@ func (a *Agent) executeTool(ctx context.Context, step int, act action, hooks Run
 	return []Trace{trace}, nil
 }
 
-func (a *Agent) streamFinalAnswerWithUsage(ctx context.Context, userPrompt, draft string, onChunk func(string) error) (string, UsageMetrics, error) {
+func (a *Agent) streamFinalAnswerWithUsage(ctx context.Context, userPrompt, draft string, onChunk func(string) error, onThinking func(string) error) (string, UsageMetrics, error) {
 	stepCtx, cancel := context.WithTimeout(ctx, a.Config.Timeout())
 	defer cancel()
 
@@ -335,7 +336,11 @@ func (a *Agent) streamFinalAnswerWithUsage(ctx context.Context, userPrompt, draf
 			{Role: "user", Content: finalPrompt},
 		},
 		Stream: true,
+		Think:  a.Config.Think,
 	}, func(chunk ollama.ChatStreamResponse) error {
+		if chunk.Message.Thinking != "" && onThinking != nil {
+			return onThinking(chunk.Message.Thinking)
+		}
 		if chunk.Message.Content != "" {
 			b.WriteString(chunk.Message.Content)
 			if err := onChunk(chunk.Message.Content); err != nil {

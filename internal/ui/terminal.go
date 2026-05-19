@@ -42,3 +42,28 @@ func (t *Terminal) WriteErrorLine(text string) error {
 	_, err := fmt.Fprintln(t.err, text)
 	return err
 }
+
+func (t *Terminal) WriteThinkingHeader() error {
+	t.spinner.Stop()
+	if !isTTYWriter(t.out) {
+		return nil
+	}
+	_, err := fmt.Fprint(t.out, "\033[2m[생각 중...]\n\033[0m")
+	return err
+}
+
+func (t *Terminal) WriteThinking(text string) error {
+	if !isTTYWriter(t.out) {
+		return nil
+	}
+	_, err := fmt.Fprintf(t.out, "\033[2m%s\033[0m", text)
+	return err
+}
+
+func (t *Terminal) WriteThinkingEnd() error {
+	if !isTTYWriter(t.out) {
+		return nil
+	}
+	_, err := fmt.Fprintln(t.out)
+	return err
+}

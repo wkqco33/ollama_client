@@ -16,10 +16,12 @@ const defaultContextCharBudget = 12000
 const defaultToolMaxOutputBytes = 12000
 
 type MCPServerConfig struct {
-	Command  string            `json:"command"`
-	Args     []string          `json:"args,omitempty"`
-	Env      map[string]string `json:"env,omitempty"`
-	Priority int               `json:"priority,omitempty"`
+	Command   string            `json:"command,omitempty"`
+	Args      []string          `json:"args,omitempty"`
+	Env       map[string]string `json:"env,omitempty"`
+	Priority  int               `json:"priority,omitempty"`
+	URL       string            `json:"url,omitempty"`
+	Transport string            `json:"transport,omitempty"`
 }
 
 type Config struct {
@@ -46,6 +48,7 @@ type Config struct {
 	PromptTemplateDir     string                     `json:"prompt_template_dir,omitempty"`
 	PromptProfile         string                     `json:"prompt_profile,omitempty"`
 	MCPServers            map[string]MCPServerConfig `json:"mcp_servers,omitempty"`
+	Think                 *bool                      `json:"think,omitempty"`
 	Path                  string                     `json:"-"`
 }
 

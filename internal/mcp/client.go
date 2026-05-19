@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -50,12 +52,20 @@ type Cache struct {
 	Servers map[string][]ToolInfo `json:"servers"`
 }
 
+// mcpClient 는 stdio/SSE 트랜스포트 공통 인터페이스.
+type mcpClient interface {
+	Initialize() error
+	ListTools() ([]ToolInfo, error)
+	CallTool(name string, args map[string]any) (string, error)
+	Close() error
+}
+
 type Manager struct {
 	Config    config.Config
 	Logger    *slog.Logger
 	CachePath string
 	mu        sync.Mutex
-	clients   map[string]*client
+	clients   map[string]mcpClient
 }
 
 func NewManager(cfg config.Config, logger *slog.Logger) *Manager {
@@ -63,7 +73,7 @@ func NewManager(cfg config.Config, logger *slog.Logger) *Manager {
 		Config:    cfg,
 		Logger:    logger,
 		CachePath: config.DefaultMCPCachePath(cfg.Path),
-		clients:   map[string]*client{},
+		clients:   map[string]mcpClient{},
 	}
 	m.discoverServers()
 	return m
@@ -72,17 +82,12 @@ func NewManager(cfg config.Config, logger *slog.Logger) *Manager {
 func (m *Manager) discoverServers() {
 	var configPath string
 	home, _ := os.UserHomeDir()
-	
-	// OS별 Claude Desktop MCP 설정 경로 (일반적인 위치)
-	// Windows: %APPDATA%\Claude\claude_desktop_config.json
-	// macOS: ~/Library/Application Support/Claude/claude_desktop_config.json
-	// Linux: ~/.config/Claude/claude_desktop_config.json (비공식이나 관례적)
-	
+
 	paths := []string{
 		filepath.Join(home, "Library", "Application Support", "Claude", "claude_desktop_config.json"),
 		filepath.Join(home, ".config", "Claude", "claude_desktop_config.json"),
 	}
-	
+
 	for _, p := range paths {
 		if _, err := os.Stat(p); err == nil {
 			configPath = p
@@ -273,7 +278,9 @@ func (a adapter) Call(ctx context.Context, inv tools.Invocation) (tools.Result, 
 	}, nil
 }
 
-type client struct {
+// ─── stdio 클라이언트 ────────────────────────────────────────────────────────
+
+type stdioClient struct {
 	cmd      *exec.Cmd
 	stdin    io.WriteCloser
 	reader   *bufio.Reader
@@ -282,9 +289,9 @@ type client struct {
 	mu       sync.Mutex
 }
 
-func newClient(ctx context.Context, server config.MCPServerConfig, logger *slog.Logger) (*client, error) {
+func newStdioClient(ctx context.Context, server config.MCPServerConfig, logger *slog.Logger) (*stdioClient, error) {
 	if strings.TrimSpace(server.Command) == "" {
-		return nil, apperrors.New(apperrors.KindConfig, "mcp.newClient", "MCP command가 비어 있습니다", nil)
+		return nil, apperrors.New(apperrors.KindConfig, "mcp.newStdioClient", "MCP command가 비어 있습니다", nil)
 	}
 
 	cmd := exec.CommandContext(ctx, server.Command, server.Args...)
@@ -295,17 +302,17 @@ func newClient(ctx context.Context, server config.MCPServerConfig, logger *slog.
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
-		return nil, apperrors.New(apperrors.KindIO, "mcp.newClient", "MCP stdin을 열지 못했습니다", err)
+		return nil, apperrors.New(apperrors.KindIO, "mcp.newStdioClient", "MCP stdin을 열지 못했습니다", err)
 	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		return nil, apperrors.New(apperrors.KindIO, "mcp.newClient", "MCP stdout을 열지 못했습니다", err)
+		return nil, apperrors.New(apperrors.KindIO, "mcp.newStdioClient", "MCP stdout을 열지 못했습니다", err)
 	}
 	if err := cmd.Start(); err != nil {
-		return nil, apperrors.New(apperrors.KindIO, "mcp.newClient", "MCP 프로세스를 시작하지 못했습니다", err)
+		return nil, apperrors.New(apperrors.KindIO, "mcp.newStdioClient", "MCP 프로세스를 시작하지 못했습니다", err)
 	}
 
-	return &client{
+	return &stdioClient{
 		cmd:    cmd,
 		stdin:  stdin,
 		reader: bufio.NewReader(stdout),
@@ -313,7 +320,7 @@ func newClient(ctx context.Context, server config.MCPServerConfig, logger *slog.
 	}, nil
 }
 
-func (c *client) Close() error {
+func (c *stdioClient) Close() error {
 	_ = c.stdin.Close()
 	if c.cmd.Process != nil {
 		_ = c.cmd.Process.Kill()
@@ -322,7 +329,7 @@ func (c *client) Close() error {
 	return nil
 }
 
-func (c *client) Initialize() error {
+func (c *stdioClient) Initialize() error {
 	params := map[string]any{
 		"protocolVersion": "2025-03-26",
 		"clientInfo": map[string]any{
@@ -338,7 +345,7 @@ func (c *client) Initialize() error {
 	return err
 }
 
-func (c *client) ListTools() ([]ToolInfo, error) {
+func (c *stdioClient) ListTools() ([]ToolInfo, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	result, err := c.request("tools/list", map[string]any{})
@@ -354,7 +361,7 @@ func (c *client) ListTools() ([]ToolInfo, error) {
 	return payload.Tools, nil
 }
 
-func (c *client) CallTool(name string, args map[string]any) (string, error) {
+func (c *stdioClient) CallTool(name string, args map[string]any) (string, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	result, err := c.request("tools/call", map[string]any{
@@ -364,25 +371,10 @@ func (c *client) CallTool(name string, args map[string]any) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	payload := struct {
-		Content []struct {
-			Type string `json:"type"`
-			Text string `json:"text"`
-		} `json:"content"`
-	}{}
-	if err := json.Unmarshal(result, &payload); err != nil {
-		return "", apperrors.New(apperrors.KindTool, "mcp.CallTool", "MCP tools/call 응답을 해석하지 못했습니다", err)
-	}
-	parts := make([]string, 0, len(payload.Content))
-	for _, item := range payload.Content {
-		if item.Text != "" {
-			parts = append(parts, item.Text)
-		}
-	}
-	return strings.Join(parts, "\n"), nil
+	return extractToolContent(result)
 }
 
-func (c *client) request(method string, params any) (json.RawMessage, error) {
+func (c *stdioClient) request(method string, params any) (json.RawMessage, error) {
 	id := c.requests.Add(1)
 	req := rpcRequest{
 		JSONRPC: "2.0",
@@ -403,7 +395,7 @@ func (c *client) request(method string, params any) (json.RawMessage, error) {
 	return resp.Result, nil
 }
 
-func (c *client) notify(method string, params any) (json.RawMessage, error) {
+func (c *stdioClient) notify(method string, params any) (json.RawMessage, error) {
 	req := rpcRequest{
 		JSONRPC: "2.0",
 		Method:  method,
@@ -415,7 +407,7 @@ func (c *client) notify(method string, params any) (json.RawMessage, error) {
 	return nil, nil
 }
 
-func (c *client) send(v any) error {
+func (c *stdioClient) send(v any) error {
 	body, err := json.Marshal(v)
 	if err != nil {
 		return apperrors.New(apperrors.KindInternal, "mcp.send", "MCP 요청을 직렬화하지 못했습니다", err)
@@ -427,7 +419,7 @@ func (c *client) send(v any) error {
 	return nil
 }
 
-func (c *client) read() (rpcResponse, error) {
+func (c *stdioClient) read() (rpcResponse, error) {
 	length := 0
 	for {
 		line, err := c.reader.ReadString('\n')
@@ -462,6 +454,303 @@ func (c *client) read() (rpcResponse, error) {
 	return resp, nil
 }
 
+// ─── SSE 클라이언트 ──────────────────────────────────────────────────────────
+
+type sseClient struct {
+	baseURL    string
+	postURL    string
+	httpClient *http.Client
+	logger     *slog.Logger
+	requests   atomic.Int64
+	pendingMu  sync.Mutex
+	pending    map[int64]chan rpcResponse
+	ctx        context.Context
+	cancel     context.CancelFunc
+}
+
+func newSSEClient(ctx context.Context, server config.MCPServerConfig, logger *slog.Logger) (*sseClient, error) {
+	baseURL := strings.TrimRight(server.URL, "/")
+	if baseURL == "" {
+		return nil, apperrors.New(apperrors.KindConfig, "mcp.newSSEClient", "MCP url이 비어 있습니다", nil)
+	}
+
+	sseCtx, cancel := context.WithCancel(ctx)
+	c := &sseClient{
+		baseURL:    baseURL,
+		httpClient: &http.Client{},
+		logger:     logger,
+		pending:    map[int64]chan rpcResponse{},
+		ctx:        sseCtx,
+		cancel:     cancel,
+	}
+
+	endpointCh := make(chan string, 1)
+	errCh := make(chan error, 1)
+
+	go c.readSSE(endpointCh, errCh)
+
+	select {
+	case ep := <-endpointCh:
+		c.postURL = c.resolveURL(ep)
+	case err := <-errCh:
+		cancel()
+		return nil, apperrors.New(apperrors.KindIO, "mcp.newSSEClient", "SSE endpoint를 수신하지 못했습니다", err)
+	case <-sseCtx.Done():
+		cancel()
+		return nil, apperrors.New(apperrors.KindIO, "mcp.newSSEClient", "SSE 연결이 취소됐습니다", nil)
+	}
+
+	return c, nil
+}
+
+// readSSE 는 SSE 스트림을 읽어 endpoint 이벤트와 message 이벤트를 처리하는 고루틴.
+func (c *sseClient) readSSE(endpointCh chan<- string, initErrCh chan<- error) {
+	req, err := http.NewRequestWithContext(c.ctx, http.MethodGet, c.baseURL+"/sse", nil)
+	if err != nil {
+		if initErrCh != nil {
+			initErrCh <- err
+		}
+		return
+	}
+	req.Header.Set("Accept", "text/event-stream")
+	req.Header.Set("Cache-Control", "no-cache")
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		if initErrCh != nil {
+			initErrCh <- err
+		}
+		return
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		err := fmt.Errorf("SSE 연결 실패: HTTP %d", resp.StatusCode)
+		if initErrCh != nil {
+			initErrCh <- err
+		}
+		return
+	}
+
+	scanner := bufio.NewScanner(resp.Body)
+	var eventType, dataLines string
+	endpointSent := false
+
+	for scanner.Scan() {
+		line := scanner.Text()
+
+		if line == "" {
+			// 이벤트 경계: 수집된 이벤트 처리
+			if dataLines != "" {
+				data := strings.TrimSpace(dataLines)
+				switch eventType {
+				case "endpoint":
+					if !endpointSent {
+						endpointSent = true
+						if endpointCh != nil {
+							endpointCh <- data
+						}
+					}
+				case "message", "":
+					var rpcResp rpcResponse
+					if err := json.Unmarshal([]byte(data), &rpcResp); err == nil {
+						c.dispatch(rpcResp)
+					}
+				}
+			}
+			eventType = ""
+			dataLines = ""
+			continue
+		}
+
+		if strings.HasPrefix(line, "event:") {
+			eventType = strings.TrimSpace(strings.TrimPrefix(line, "event:"))
+		} else if strings.HasPrefix(line, "data:") {
+			chunk := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+			if dataLines == "" {
+				dataLines = chunk
+			} else {
+				dataLines += "\n" + chunk
+			}
+		}
+	}
+
+	// SSE 연결 종료 시 남은 pending 요청에 에러 전파
+	c.failPending(apperrors.New(apperrors.KindIO, "mcp.readSSE", "SSE 연결이 끊어졌습니다", scanner.Err()))
+}
+
+func (c *sseClient) dispatch(resp rpcResponse) {
+	c.pendingMu.Lock()
+	ch, ok := c.pending[resp.ID]
+	if ok {
+		delete(c.pending, resp.ID)
+	}
+	c.pendingMu.Unlock()
+	if ok {
+		ch <- resp
+	}
+}
+
+func (c *sseClient) failPending(err error) {
+	c.pendingMu.Lock()
+	defer c.pendingMu.Unlock()
+	for id, ch := range c.pending {
+		ch <- rpcResponse{
+			Error: &rpcError{Code: -32000, Message: err.Error()},
+		}
+		delete(c.pending, id)
+	}
+}
+
+func (c *sseClient) resolveURL(ref string) string {
+	if strings.HasPrefix(ref, "http://") || strings.HasPrefix(ref, "https://") {
+		return ref
+	}
+	base, err := url.Parse(c.baseURL)
+	if err != nil {
+		return c.baseURL + ref
+	}
+	rel, err := url.Parse(ref)
+	if err != nil {
+		return c.baseURL + ref
+	}
+	return base.ResolveReference(rel).String()
+}
+
+func (c *sseClient) request(method string, params any) (json.RawMessage, error) {
+	id := c.requests.Add(1)
+	ch := make(chan rpcResponse, 1)
+
+	c.pendingMu.Lock()
+	c.pending[id] = ch
+	c.pendingMu.Unlock()
+
+	req := rpcRequest{
+		JSONRPC: "2.0",
+		ID:      id,
+		Method:  method,
+		Params:  params,
+	}
+	body, err := json.Marshal(req)
+	if err != nil {
+		c.pendingMu.Lock()
+		delete(c.pending, id)
+		c.pendingMu.Unlock()
+		return nil, apperrors.New(apperrors.KindInternal, "mcp.sseClient.request", "요청 직렬화 실패", err)
+	}
+
+	httpReq, err := http.NewRequestWithContext(c.ctx, http.MethodPost, c.postURL, bytes.NewReader(body))
+	if err != nil {
+		c.pendingMu.Lock()
+		delete(c.pending, id)
+		c.pendingMu.Unlock()
+		return nil, apperrors.New(apperrors.KindIO, "mcp.sseClient.request", "HTTP 요청 생성 실패", err)
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+
+	httpResp, err := c.httpClient.Do(httpReq)
+	if err != nil {
+		c.pendingMu.Lock()
+		delete(c.pending, id)
+		c.pendingMu.Unlock()
+		return nil, apperrors.New(apperrors.KindIO, "mcp.sseClient.request", "MCP POST 요청 실패", err)
+	}
+	httpResp.Body.Close()
+
+	select {
+	case resp := <-ch:
+		if resp.Error != nil {
+			return nil, apperrors.New(apperrors.KindTool, "mcp.sseClient.request", "MCP 오류: "+resp.Error.Message, nil)
+		}
+		return resp.Result, nil
+	case <-c.ctx.Done():
+		return nil, apperrors.New(apperrors.KindIO, "mcp.sseClient.request", "요청이 취소됐습니다", nil)
+	}
+}
+
+func (c *sseClient) Initialize() error {
+	params := map[string]any{
+		"protocolVersion": "2024-11-05",
+		"clientInfo": map[string]any{
+			"name":    "ollama-client",
+			"version": "0.1.0",
+		},
+		"capabilities": map[string]any{},
+	}
+	if _, err := c.request("initialize", params); err != nil {
+		return err
+	}
+	// notifications/initialized 는 응답 없는 알림이므로 별도 POST
+	notif := rpcRequest{
+		JSONRPC: "2.0",
+		Method:  "notifications/initialized",
+		Params:  map[string]any{},
+	}
+	body, _ := json.Marshal(notif)
+	httpReq, err := http.NewRequestWithContext(c.ctx, http.MethodPost, c.postURL, bytes.NewReader(body))
+	if err != nil {
+		return nil
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	resp, err := c.httpClient.Do(httpReq)
+	if err != nil {
+		return nil
+	}
+	resp.Body.Close()
+	return nil
+}
+
+func (c *sseClient) ListTools() ([]ToolInfo, error) {
+	result, err := c.request("tools/list", map[string]any{})
+	if err != nil {
+		return nil, err
+	}
+	payload := struct {
+		Tools []ToolInfo `json:"tools"`
+	}{}
+	if err := json.Unmarshal(result, &payload); err != nil {
+		return nil, apperrors.New(apperrors.KindTool, "mcp.sseClient.ListTools", "tools/list 응답 해석 실패", err)
+	}
+	return payload.Tools, nil
+}
+
+func (c *sseClient) CallTool(name string, args map[string]any) (string, error) {
+	result, err := c.request("tools/call", map[string]any{
+		"name":      name,
+		"arguments": args,
+	})
+	if err != nil {
+		return "", err
+	}
+	return extractToolContent(result)
+}
+
+func (c *sseClient) Close() error {
+	c.cancel()
+	return nil
+}
+
+// ─── 공통 헬퍼 ───────────────────────────────────────────────────────────────
+
+func extractToolContent(result json.RawMessage) (string, error) {
+	payload := struct {
+		Content []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		} `json:"content"`
+	}{}
+	if err := json.Unmarshal(result, &payload); err != nil {
+		return "", apperrors.New(apperrors.KindTool, "mcp.extractToolContent", "tools/call 응답 해석 실패", err)
+	}
+	parts := make([]string, 0, len(payload.Content))
+	for _, item := range payload.Content {
+		if item.Text != "" {
+			parts = append(parts, item.Text)
+		}
+	}
+	return strings.Join(parts, "\n"), nil
+}
+
 func sortStrings(items []string) {
 	for i := 0; i < len(items); i++ {
 		for j := i + 1; j < len(items); j++ {
@@ -483,7 +772,7 @@ func enforcePolicy(policy string) error {
 	}
 }
 
-func (m *Manager) getClient(ctx context.Context, serverName string) (*client, error) {
+func (m *Manager) getClient(ctx context.Context, serverName string) (mcpClient, error) {
 	m.mu.Lock()
 	existing := m.clients[serverName]
 	m.mu.Unlock()
@@ -495,26 +784,43 @@ func (m *Manager) getClient(ctx context.Context, serverName string) (*client, er
 	if !ok {
 		return nil, apperrors.New(apperrors.KindConfig, "mcp.getClient", "등록되지 않은 MCP 서버입니다: "+serverName, nil)
 	}
-	client, err := newClient(ctx, server, m.Logger.With("mcp_server", serverName))
+
+	logger := m.Logger.With("mcp_server", serverName)
+	transport := strings.ToLower(strings.TrimSpace(server.Transport))
+	if transport == "" && server.URL != "" && server.Command == "" {
+		transport = "sse"
+	}
+
+	var (
+		c   mcpClient
+		err error
+	)
+	switch transport {
+	case "sse":
+		c, err = newSSEClient(ctx, server, logger)
+	default:
+		c, err = newStdioClient(ctx, server, logger)
+	}
 	if err != nil {
 		return nil, err
 	}
-	if err := client.Initialize(); err != nil {
-		_ = client.Close()
+	if err := c.Initialize(); err != nil {
+		_ = c.Close()
 		return nil, err
 	}
+
 	m.mu.Lock()
-	m.clients[serverName] = client
+	m.clients[serverName] = c
 	m.mu.Unlock()
-	return client, nil
+	return c, nil
 }
 
 func (m *Manager) invalidate(serverName string) {
 	m.mu.Lock()
-	client := m.clients[serverName]
+	c := m.clients[serverName]
 	delete(m.clients, serverName)
 	m.mu.Unlock()
-	if client != nil {
-		_ = client.Close()
+	if c != nil {
+		_ = c.Close()
 	}
 }

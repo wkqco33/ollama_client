@@ -20,6 +20,8 @@ type rootOptions struct {
 	Host       string
 	Model      string
 	ShowTrace  bool
+	Think      bool
+	NoThink    bool
 }
 
 var rootState = &rootOptions{}
@@ -54,6 +56,8 @@ func newRootCmd() *cobra.Command {
 	cmd.PersistentFlags().StringVar(&rootState.Model, "model", "", "기본 모델 이름")
 	cmd.PersistentFlags().BoolVar(&rootState.ShowTrace, "show-trace", false, "호스트 요약 trace를 stderr에 출력")
 	cmd.PersistentFlags().BoolVar(&rootState.ShowTrace, "show-thinking", false, "show-trace와 동일")
+	cmd.PersistentFlags().BoolVar(&rootState.Think, "think", false, "thinking 모드 활성화")
+	cmd.PersistentFlags().BoolVar(&rootState.NoThink, "no-think", false, "thinking 모드 비활성화")
 
 	cmd.AddCommand(newChatCmd())
 	cmd.AddCommand(newConfigCmd())
@@ -82,6 +86,14 @@ func initializeRuntime(cmd *cobra.Command) error {
 	}
 	if flags.Changed("model") {
 		cfg.Model = rootState.Model
+	}
+	if flags.Changed("think") {
+		t := true
+		cfg.Think = &t
+	}
+	if flags.Changed("no-think") {
+		f := false
+		cfg.Think = &f
 	}
 	cfg, appliedProfile := modelprofile.Apply(cfg)
 
