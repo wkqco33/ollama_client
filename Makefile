@@ -87,7 +87,7 @@ dist: release
 		if [ "$$os" = "windows" ]; then ext=".exe"; fi; \
 		bin=$(APP_NAME)-$${os}-$${arch}$${ext}; \
 		echo "Packaging for $${os}/$${arch}..."; \
-		tar -C $(BUILD_DIR)/bin -czf $(BUILD_DIR)/dist/$(APP_NAME)-$(VERSION)-$${os}-$${arch}.tar.gz $${bin}; \
+		tar -C $(BUILD_DIR)/bin -czf $(BUILD_DIR)/dist/$(APP_NAME)_$${os}_$${arch}.tar.gz $${bin}; \
 	done
 
 changelog:
