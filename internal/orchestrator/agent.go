@@ -404,9 +404,6 @@ func (a *Agent) streamFinalAnswerWithUsage(ctx context.Context, userPrompt, draf
 		}
 		if chunk.Message.Content != "" {
 			b.WriteString(chunk.Message.Content)
-			if err := onChunk(chunk.Message.Content); err != nil {
-				return err
-			}
 		}
 		if chunk.Done {
 			usage.PromptTokens = chunk.PromptEvalCount
@@ -419,11 +416,18 @@ func (a *Agent) streamFinalAnswerWithUsage(ctx context.Context, userPrompt, draf
 		return "", usage, err
 	}
 	message := strings.TrimSpace(b.String())
+	// 모델이 JSON 형태로 재응답하는 경우 message 필드만 추출
+	if act, parseErr := parseAction(message); parseErr == nil && act.Type == "final" && act.Message != "" {
+		message = strings.TrimSpace(act.Message)
+	}
 	if message == "" {
 		message = strings.TrimSpace(draft)
 	}
 	if message == "" {
 		return "", usage, apperrors.New(apperrors.KindModel, "orchestrator.streamFinalAnswer", "최종 응답이 비어 있습니다", nil)
+	}
+	if err := onChunk(message); err != nil {
+		return "", usage, err
 	}
 	return message, usage, nil
 }
