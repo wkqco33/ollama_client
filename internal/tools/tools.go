@@ -18,6 +18,7 @@ import (
 
 	"ollama_client/internal/apperrors"
 	"ollama_client/internal/config"
+	"ollama_client/internal/media"
 )
 
 type Spec struct {
@@ -210,7 +211,7 @@ func (FileReadTool) Spec() Spec {
 	}
 }
 
-func (FileReadTool) Call(_ context.Context, inv Invocation) (Result, error) {
+func (FileReadTool) Call(ctx context.Context, inv Invocation) (Result, error) {
 	args := fileReadArgs{}
 	if err := DecodeArgs(inv.RawArgs, &args); err != nil {
 		return Result{}, err
@@ -269,6 +270,34 @@ func (FileReadTool) Call(_ context.Context, inv Invocation) (Result, error) {
 			Meta: map[string]any{
 				"path": resolved,
 				"type": "directory",
+			},
+		}, nil
+	}
+
+	switch media.DetectFileKind(resolved) {
+	case "pdf":
+		text, err := media.ExtractPDFText(ctx, resolved)
+		if err != nil {
+			return Result{}, apperrors.New(apperrors.KindTool, "tools.FileReadTool", err.Error(), err)
+		}
+		if args.MaxBytes > 0 && len(text) > args.MaxBytes {
+			text = text[:args.MaxBytes]
+		}
+		return Result{
+			Content: text,
+			Meta: map[string]any{
+				"path": resolved,
+				"type": "pdf",
+			},
+		}, nil
+	case "image":
+		return Result{
+			Content: fmt.Sprintf("이미지 파일입니다. 이미지를 분석하려면 pipe 커맨드를 사용하세요: ollama-client pipe --file %q \"이미지를 설명해줘\"", resolved),
+			Meta: map[string]any{
+				"path": resolved,
+				"type": "image",
+				"size": info.Size(),
+				"ext":  filepath.Ext(resolved),
 			},
 		}, nil
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 	"time"
 
@@ -11,6 +12,7 @@ import (
 
 	"ollama_client/internal/app"
 	"ollama_client/internal/apperrors"
+	"ollama_client/internal/media"
 	"ollama_client/internal/ollama"
 	"ollama_client/internal/orchestrator"
 	"ollama_client/internal/ui"
@@ -21,12 +23,15 @@ const defaultPipeSystemPrompt = `You are a text processing tool. Process the inp
 func newPipeCmd() *cobra.Command {
 	var systemPrompt string
 	var preset string
+	var filePath string
 
 	cmd := &cobra.Command{
 		Use:   "pipe <instruction>",
 		Short: "stdin 텍스트를 LLM으로 변환해 stdout으로 출력합니다",
 		Example: `  cat data.txt | ollama-client pipe "Extract timestamps to JSON"
-  journalctl | tail -50 | ollama-client pipe "Find the root cause of this failure"`,
+  journalctl | tail -50 | ollama-client pipe "Find the root cause of this failure"
+  ollama-client pipe --file report.pdf "이 문서를 요약해줘"
+  ollama-client pipe --file photo.jpg "이 사진을 설명해줘"`,
 		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			runtime, err := app.RuntimeFromContext(cmd.Context())
@@ -37,18 +42,9 @@ func newPipeCmd() *cobra.Command {
 				return err
 			}
 
-			if !isPiped(cmd.InOrStdin()) {
+			if filePath == "" && !isPiped(cmd.InOrStdin()) {
 				return apperrors.New(apperrors.KindUsage, "cmd.pipe",
-					"stdin에 데이터가 없습니다. 파이프로 텍스트를 전달하세요 (예: cat file.txt | ollama-client pipe \"instruction\")", nil)
-			}
-
-			inputData, err := io.ReadAll(cmd.InOrStdin())
-			if err != nil {
-				return apperrors.New(apperrors.KindIO, "cmd.pipe", "stdin을 읽지 못했습니다", err)
-			}
-			inputText := strings.TrimSpace(string(inputData))
-			if inputText == "" {
-				return apperrors.New(apperrors.KindUsage, "cmd.pipe", "stdin이 비어 있습니다", nil)
+					"stdin에 데이터가 없습니다. 파이프로 텍스트를 전달하거나 --file 플래그로 파일을 지정하세요", nil)
 			}
 
 			instruction := strings.TrimSpace(strings.Join(args, " "))
@@ -67,13 +63,62 @@ func newPipeCmd() *cobra.Command {
 				sysPrompt = prependAgentMD(runtime.AgentSystemPrompt, defaultPipeSystemPrompt)
 			}
 
-			userMsg := fmt.Sprintf("Text:\n%s\n\nInstruction: %s", inputText, instruction)
-
 			client := newOllamaClient(runtime)
 			terminal := ui.NewTerminal(cmd.OutOrStdout(), cmd.ErrOrStderr(), !runtime.Config.Debug)
 
 			ctx, cancel := context.WithTimeout(cmd.Context(), runtime.Config.Timeout())
 			defer cancel()
+
+			// 파일 종류에 따라 user 메시지 구성
+			var userMsg ollama.Message
+			if filePath != "" {
+				switch media.DetectFileKind(filePath) {
+				case "pdf":
+					terminal.StartStatus("PDF 텍스트 추출 중")
+					text, err := media.ExtractPDFText(ctx, filePath)
+					terminal.StopStatus()
+					if err != nil {
+						return apperrors.New(apperrors.KindIO, "cmd.pipe", err.Error(), err)
+					}
+					userMsg = ollama.Message{
+						Role:    "user",
+						Content: fmt.Sprintf("Document:\n%s\n\nInstruction: %s", text, instruction),
+					}
+				case "image":
+					b64, err := media.EncodeImageBase64(filePath)
+					if err != nil {
+						return apperrors.New(apperrors.KindIO, "cmd.pipe", err.Error(), err)
+					}
+					userMsg = ollama.Message{
+						Role:    "user",
+						Content: instruction,
+						Images:  []string{b64},
+					}
+				default:
+					data, err := os.ReadFile(filePath)
+					if err != nil {
+						return apperrors.New(apperrors.KindIO, "cmd.pipe", "파일을 읽지 못했습니다", err)
+					}
+					inputText := strings.TrimSpace(string(data))
+					userMsg = ollama.Message{
+						Role:    "user",
+						Content: fmt.Sprintf("Text:\n%s\n\nInstruction: %s", inputText, instruction),
+					}
+				}
+			} else {
+				inputData, err := io.ReadAll(cmd.InOrStdin())
+				if err != nil {
+					return apperrors.New(apperrors.KindIO, "cmd.pipe", "stdin을 읽지 못했습니다", err)
+				}
+				inputText := strings.TrimSpace(string(inputData))
+				if inputText == "" {
+					return apperrors.New(apperrors.KindUsage, "cmd.pipe", "stdin이 비어 있습니다", nil)
+				}
+				userMsg = ollama.Message{
+					Role:    "user",
+					Content: fmt.Sprintf("Text:\n%s\n\nInstruction: %s", inputText, instruction),
+				}
+			}
 
 			terminal.StartStatus("처리 중")
 			defer terminal.StopStatus()
@@ -88,7 +133,7 @@ func newPipeCmd() *cobra.Command {
 				Model: runtime.Config.Model,
 				Messages: []ollama.Message{
 					{Role: "system", Content: sysPrompt},
-					{Role: "user", Content: userMsg},
+					userMsg,
 				},
 				Stream: true,
 				Think:  runtime.Config.Think,
@@ -133,5 +178,6 @@ func newPipeCmd() *cobra.Command {
 
 	cmd.Flags().StringVar(&systemPrompt, "system", "", "시스템 프롬프트 오버라이드")
 	cmd.Flags().StringVar(&preset, "preset", "", "저장된 프리셋 이름을 시스템 프롬프트로 사용")
+	cmd.Flags().StringVar(&filePath, "file", "", "처리할 파일 경로 (PDF, 이미지, 텍스트)")
 	return cmd
 }
