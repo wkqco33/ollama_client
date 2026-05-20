@@ -487,6 +487,9 @@ func (a *Agent) streamFinalAnswerWithUsage(ctx context.Context, userPrompt, draf
 	if err := onChunk(message); err != nil {
 		return "", usage, false, err
 	}
+	if truncated {
+		message += "\n\n...(응답이 잘렸습니다)"
+	}
 	return message, usage, truncated, nil
 }
 
@@ -512,9 +515,61 @@ func stripCodeFences(s string) string {
 
 func parseAction(raw string) (action, error) {
 	raw = stripCodeFences(raw)
+
+	// 소형 모델 대응: 하나의 객체에 final과 tool이 섞여 있거나 중복 키가 있는 경우 처리
+	// Go의 json.Unmarshal은 동일 객체 내 중복 키가 있으면 마지막 키를 취한다.
+	// 만약 "type":"final"이 앞에 있고 "type":"tool"이 뒤에 있다면 act.Type은 "tool"이 되지만,
+	// "message" 필드는 고유하므로 그대로 남는다.
+	if strings.Contains(raw, "\"type\":\"final\"") && strings.Contains(raw, "\"message\":") {
+		var act action
+		if err := json.Unmarshal([]byte(raw), &act); err == nil {
+			// Type이 tool로 덮어써졌더라도 유효한 message가 있다면 final로 간주
+			if act.Type == "tool" && act.Message != "" && !isFakeIntentMessage(act.Message) {
+				act.Type = "final"
+				return act, nil
+			}
+			if act.Type == "final" && act.Message != "" {
+				return act, nil
+			}
+		}
+	}
+
 	act := action{}
 	if err := json.Unmarshal([]byte(raw), &act); err == nil {
 		return act, nil
+	}
+
+	// 폴백: 잘린 JSON 복구 시도 (Truncation Recovery)
+	// 특히 DoneReason == "length" 인 경우 닫는 중괄호가 없을 수 있음
+	if strings.Contains(raw, "\"type\":\"final\"") && strings.Contains(raw, "\"message\":") {
+		// 단순 정규식이나 문자열 검색으로 message 값 추출 시도
+		// "message":" 이후의 내용을 모두 취하고 마지막에 닫는 처리를 수동으로 시도
+		msgStart := strings.Index(raw, "\"message\":")
+		if msgStart >= 0 {
+			valStart := msgStart + len("\"message\":")
+			// 공백 및 따옴표 건너뛰기
+			content := strings.TrimSpace(raw[valStart:])
+			if strings.HasPrefix(content, "\"") {
+				content = content[1:]
+				// 만약 닫는 따옴표가 없다면 끝까지를 메시지로 간주
+				lastQuote := strings.LastIndex(content, "\"")
+				if lastQuote >= 0 {
+					content = content[:lastQuote]
+				}
+				return action{Type: "final", Message: content}, nil
+			}
+		}
+	}
+
+	// 폴백: 첫 번째 { 부터 마지막 } 까지 직접 시도 (후행 텍스트 등 방해 요소 제거)
+	first := strings.Index(raw, "{")
+	last := strings.LastIndex(raw, "}")
+	if first >= 0 && last > first {
+		block := raw[first : last+1]
+		var fallbackAct action
+		if err := json.Unmarshal([]byte(block), &fallbackAct); err == nil && fallbackAct.Type != "" {
+			return fallbackAct, nil
+		}
 	}
 
 	// 다중 JSON 블록이 있는 경우 tool 타입 우선, 없으면 final

@@ -33,14 +33,21 @@ func Summarize(toolName string, result tools.Result) string {
 func summarizeFileRead(result tools.Result) string {
 	content := strings.TrimSpace(result.Content)
 	lines := strings.Split(content, "\n")
-	if len(lines) > 20 {
-		lines = lines[:20]
+	const maxLines = 60
+	if len(lines) <= maxLines+5 {
+		prefix := "file content"
+		if path, ok := result.Meta["path"].(string); ok && path != "" {
+			prefix = fmt.Sprintf("file %s", path)
+		}
+		return prefix + ":\n" + content
 	}
+
+	shown := lines[:maxLines]
 	prefix := "file snippet"
 	if path, ok := result.Meta["path"].(string); ok && path != "" {
 		prefix = fmt.Sprintf("file %s", path)
 	}
-	return prefix + ":\n" + strings.Join(lines, "\n") + suffixIfTrimmed(content, lines)
+	return prefix + ":\n" + strings.Join(shown, "\n") + suffixIfTrimmed(content, shown)
 }
 
 func summarizeFind(result tools.Result) string {

@@ -60,7 +60,7 @@ func applySmall(cfg config.Config) config.Config {
 		cfg.MaxSteps = 4
 	}
 	if cfg.ContextCharBudget == 12000 {
-		cfg.ContextCharBudget = 5500 // num_ctx:2048 기준 한국어 약 4000~6000자
+		cfg.ContextCharBudget = 8000 // 5000 -> 8000 상향: num_ctx:4096 대응
 	}
 	if !cfg.DisableRAG {
 		cfg.DisableRAG = true
@@ -68,8 +68,8 @@ func applySmall(cfg config.Config) config.Config {
 	if len(cfg.ModelOptions) == 0 {
 		cfg.ModelOptions = map[string]any{
 			"temperature": 0.1,
-			"num_predict": 512,  // 300→512: JSON 응답 잘림 방지
-			"num_ctx":     2048, // 소형 모델 컨텍스트 윈도우 명시
+			"num_predict": 1024, // 512 -> 1024 상향: 상세 요약 시 잘림 방지
+			"num_ctx":     4096, // 2048 -> 4096 상향: 더 넓은 사고 공간 제공
 		}
 	}
 	if cfg.MaxToolsInPrompt == 0 {
