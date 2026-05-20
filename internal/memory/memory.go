@@ -2,6 +2,7 @@ package memory
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 
 	"ollama_client/internal/prompt"
@@ -20,12 +21,17 @@ type Manager struct {
 	entries     []Entry
 	recentLimit int
 	budget      int
+	maxTools    int
 }
 
-func NewManager(budget int) *Manager {
+func NewManager(budget, maxTools, recentLimit int) *Manager {
+	if recentLimit <= 0 {
+		recentLimit = 40
+	}
 	return &Manager{
-		recentLimit: 40,
+		recentLimit: recentLimit,
 		budget:      budget,
+		maxTools:    maxTools,
 	}
 }
 
@@ -51,7 +57,7 @@ func (m *Manager) Import(role, name, content string) {
 }
 
 func (m *Manager) BuildPrompt(userPrompt string, specs []tools.Spec, evidence []rag.Match, prompts prompt.Set) string {
-	fixed := m.buildFixed(specs, evidence, prompts)
+	fixed := m.buildFixed(userPrompt, specs, evidence, prompts)
 	footer := "현재 사용자 요청:\n" + userPrompt
 	if m.hasToolResult() {
 		footer += "\n(도구 결과가 위에 있음. 반드시 final 응답 작성)"
@@ -121,7 +127,7 @@ func (m *Manager) BuildAnswerPrompt(userPrompt, draft string) string {
 }
 
 // buildFixed는 시스템 프롬프트, summary, RAG, 도구 목록 등 고정 섹션을 빌드한다.
-func (m *Manager) buildFixed(specs []tools.Spec, evidence []rag.Match, prompts prompt.Set) string {
+func (m *Manager) buildFixed(userPrompt string, specs []tools.Spec, evidence []rag.Match, prompts prompt.Set) string {
 	var b strings.Builder
 	b.WriteString("너는 로컬 CLI 에이전트다.\n")
 	if prompts.OrchestratorRules != "" {
@@ -141,6 +147,9 @@ func (m *Manager) buildFixed(specs []tools.Spec, evidence []rag.Match, prompts p
 		b.WriteString("\n")
 	}
 	if len(specs) > 0 {
+		if m.maxTools > 0 && len(specs) > m.maxTools {
+			specs = rankByRelevance(userPrompt, specs, m.maxTools)
+		}
 		b.WriteString("사용 가능한 도구:\n")
 		for i := range specs {
 			spec := &specs[i]
@@ -282,4 +291,46 @@ func writeEntry(b *strings.Builder, entry *Entry) {
 
 func writeMatch(b *strings.Builder, index int, match *rag.Match) {
 	fmt.Fprintf(b, "[%d] %s:%d-%d kind=%s score=%d\n%s\n", index, match.Path, match.StartLine, match.EndLine, match.Kind, match.Score, truncate(match.Content, 500))
+}
+
+// rankByRelevance는 userPrompt 키워드 겹침 점수 기준으로 specs를 정렬 후 상위 n개를 반환한다.
+func rankByRelevance(userPrompt string, specs []tools.Spec, n int) []tools.Spec {
+	tokens := tokenize(userPrompt)
+	type scored struct {
+		spec  tools.Spec
+		score int
+	}
+	ss := make([]scored, len(specs))
+	for i, spec := range specs {
+		combined := strings.ToLower(spec.Name + " " + spec.Description)
+		s := 0
+		for _, tok := range tokens {
+			if strings.Contains(combined, tok) {
+				s++
+			}
+		}
+		ss[i] = scored{spec, s}
+	}
+	sort.SliceStable(ss, func(i, j int) bool {
+		return ss[i].score > ss[j].score
+	})
+	result := make([]tools.Spec, n)
+	for i := range result {
+		result[i] = ss[i].spec
+	}
+	return result
+}
+
+func tokenize(s string) []string {
+	s = strings.ToLower(s)
+	fields := strings.FieldsFunc(s, func(r rune) bool {
+		return r == ' ' || r == '\t' || r == '\n' || r == ',' || r == '.' || r == ':' || r == '/' || r == '_' || r == '-'
+	})
+	result := fields[:0]
+	for _, f := range fields {
+		if len([]rune(f)) >= 2 {
+			result = append(result, f)
+		}
+	}
+	return result
 }

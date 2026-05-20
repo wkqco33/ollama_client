@@ -65,7 +65,7 @@ func newRootCmd() *cobra.Command {
 	cmd.AddCommand(newRAGCmd())
 	cmd.AddCommand(newMCPCmd())
 	cmd.AddCommand(newSessionCmd())
-	cmd.AddCommand(newBenchmarkCmd())
+	cmd.AddCommand(newModelCmd())
 	cmd.AddCommand(newVersionCmd())
 
 	return cmd
@@ -96,6 +96,12 @@ func initializeRuntime(cmd *cobra.Command) error {
 		cfg.Think = &f
 	}
 	cfg, appliedProfile := modelprofile.Apply(cfg)
+	if appliedProfile == "small" && cfg.Model != "" {
+		fmt.Fprintf(cmd.ErrOrStderr(),
+			"[small 모델] '%s' 감지: MaxSteps=%d, budget=%d, RAG 비활성화, temperature=%.1f\n",
+			cfg.Model, cfg.MaxSteps, cfg.ContextCharBudget, smallTemp(cfg.ModelOptions),
+		)
+	}
 
 	logger := logging.New(cfg.Debug, os.Stderr)
 	traceID, err := logging.NewTraceID()
@@ -126,6 +132,15 @@ func initializeRuntime(cmd *cobra.Command) error {
 
 	cmd.SetContext(app.WithRuntime(cmd.Context(), runtime))
 	return nil
+}
+
+func smallTemp(opts map[string]any) float64 {
+	if v, ok := opts["temperature"]; ok {
+		if f, ok := v.(float64); ok {
+			return f
+		}
+	}
+	return 0
 }
 
 func newVersionCmd() *cobra.Command {

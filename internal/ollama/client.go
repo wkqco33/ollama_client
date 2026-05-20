@@ -34,10 +34,24 @@ type ChatRequest struct {
 	Options  map[string]any `json:"options,omitempty"`
 }
 
+type ModelInfo struct {
+	Name       string    `json:"name"`
+	ModifiedAt time.Time `json:"modified_at"`
+	Size       int64     `json:"size"`
+}
+
+type PullProgress struct {
+	Status    string `json:"status"`
+	Digest    string `json:"digest,omitempty"`
+	Total     int64  `json:"total,omitempty"`
+	Completed int64  `json:"completed,omitempty"`
+}
+
 type ChatStreamResponse struct {
 	Model              string  `json:"model"`
 	Message            Message `json:"message"`
 	Done               bool    `json:"done"`
+	DoneReason         string  `json:"done_reason,omitempty"` // "stop" | "length" | ""
 	Error              string  `json:"error,omitempty"`
 	TotalDuration      int64   `json:"total_duration,omitempty"`
 	LoadDuration       int64   `json:"load_duration,omitempty"`
@@ -51,6 +65,7 @@ type ChatResponse struct {
 	Model              string  `json:"model"`
 	Message            Message `json:"message"`
 	Done               bool    `json:"done"`
+	DoneReason         string  `json:"done_reason,omitempty"` // "stop" | "length" | ""
 	Error              string  `json:"error,omitempty"`
 	TotalDuration      int64   `json:"total_duration,omitempty"`
 	LoadDuration       int64   `json:"load_duration,omitempty"`
@@ -128,6 +143,76 @@ func (c *Client) ChatStream(ctx context.Context, req ChatRequest, onChunk func(C
 	return nil
 }
 
+
+func (c *Client) ListModels(ctx context.Context) ([]ModelInfo, error) {
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/api/tags", nil)
+	if err != nil {
+		return nil, apperrors.New(apperrors.KindInternal, "ollama.ListModels", "HTTP 요청을 생성하지 못했습니다", err)
+	}
+
+	resp, err := c.httpClient.Do(httpReq)
+	if err != nil {
+		return nil, apperrors.New(apperrors.KindModel, "ollama.ListModels", "Ollama 서버 호출에 실패했습니다", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4*1024))
+		return nil, apperrors.New(apperrors.KindModel, "ollama.ListModels", "Ollama 서버가 오류를 반환했습니다: "+strings.TrimSpace(string(body)), nil)
+	}
+
+	var result struct {
+		Models []ModelInfo `json:"models"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		return nil, apperrors.New(apperrors.KindModel, "ollama.ListModels", "모델 목록 응답을 해석하지 못했습니다", err)
+	}
+	return result.Models, nil
+}
+
+func (c *Client) PullModel(ctx context.Context, name string, onProgress func(PullProgress)) error {
+	payload, err := json.Marshal(map[string]any{"name": name, "stream": true})
+	if err != nil {
+		return apperrors.New(apperrors.KindInternal, "ollama.PullModel", "요청 본문을 직렬화하지 못했습니다", err)
+	}
+
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/api/pull", bytes.NewReader(payload))
+	if err != nil {
+		return apperrors.New(apperrors.KindInternal, "ollama.PullModel", "HTTP 요청을 생성하지 못했습니다", err)
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+
+	// pull은 장시간 실행되므로 타임아웃 없는 별도 클라이언트 사용
+	pullClient := &http.Client{}
+	resp, err := pullClient.Do(httpReq)
+	if err != nil {
+		return apperrors.New(apperrors.KindModel, "ollama.PullModel", "Ollama 서버 호출에 실패했습니다", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4*1024))
+		return apperrors.New(apperrors.KindModel, "ollama.PullModel", "Ollama 서버가 오류를 반환했습니다: "+strings.TrimSpace(string(body)), nil)
+	}
+
+	decoder := json.NewDecoder(resp.Body)
+	for {
+		var p PullProgress
+		if err := decoder.Decode(&p); err != nil {
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			return apperrors.New(apperrors.KindModel, "ollama.PullModel", "pull 응답을 해석하지 못했습니다", err)
+		}
+		if onProgress != nil {
+			onProgress(p)
+		}
+		if p.Status == "success" {
+			break
+		}
+	}
+	return nil
+}
 
 func (c *Client) Chat(ctx context.Context, req ChatRequest) (ChatResponse, error) {
 	payload, err := json.Marshal(req)

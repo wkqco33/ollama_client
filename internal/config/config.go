@@ -44,11 +44,14 @@ type Config struct {
 	ToolAliases           map[string]string          `json:"tool_aliases,omitempty"`
 	RAGIndexPath          string                     `json:"rag_index_path,omitempty"`
 	SessionDir            string                     `json:"session_dir,omitempty"`
-	BenchmarkDir          string                     `json:"benchmark_dir,omitempty"`
 	PromptTemplateDir     string                     `json:"prompt_template_dir,omitempty"`
 	PromptProfile         string                     `json:"prompt_profile,omitempty"`
 	MCPServers            map[string]MCPServerConfig `json:"mcp_servers,omitempty"`
 	Think                 *bool                      `json:"think,omitempty"`
+	ModelOptions          map[string]any             `json:"model_options,omitempty"`
+	MaxToolsInPrompt      int                        `json:"max_tools_in_prompt,omitempty"`
+	MemoryRecentLimit     int                        `json:"memory_recent_limit,omitempty"`
+	DisableRAG            bool                       `json:"disable_rag,omitempty"`
 	Path                  string                     `json:"-"`
 }
 
@@ -71,8 +74,8 @@ func Default() Config {
 		WorkDirSandbox:        true,
 		AllowedHTTPDomains:    []string{},
 		ToolAliases:           map[string]string{},
+		ModelOptions:          map[string]any{},
 		SessionDir:            "",
-		BenchmarkDir:          "",
 		PromptTemplateDir:     "",
 		PromptProfile:         "default",
 		MCPServers:            map[string]MCPServerConfig{},
@@ -128,10 +131,6 @@ func DefaultSessionDir(configPath string) string {
 	return filepath.Join(filepath.Dir(configPath), "sessions")
 }
 
-func DefaultBenchmarkDir(configPath string) string {
-	return filepath.Join(filepath.Dir(configPath), "benchmarks")
-}
-
 func DefaultPromptTemplateDir(configPath string) string {
 	return filepath.Join(filepath.Dir(configPath), "prompts")
 }
@@ -172,9 +171,6 @@ func applyResolvedDefaults(cfg Config, resolvedPath string) Config {
 	}
 	if cfg.SessionDir == "" {
 		cfg.SessionDir = DefaultSessionDir(resolvedPath)
-	}
-	if cfg.BenchmarkDir == "" {
-		cfg.BenchmarkDir = DefaultBenchmarkDir(resolvedPath)
 	}
 	if cfg.PromptProfile == "" {
 		cfg.PromptProfile = "default"

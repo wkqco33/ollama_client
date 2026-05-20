@@ -8,12 +8,12 @@ import (
 )
 
 func TestManagerCompactsEntries(t *testing.T) {
-	m := NewManager(20000)
+	m := NewManager(1000, 0, 0)
 	for i := 0; i < 45; i++ {
 		m.Add("user", "", "message")
 	}
-	if len(m.entries) > 40 {
-		t.Fatalf("len(entries) = %d, want <= 40", len(m.entries))
+	if len(m.entries) > m.recentLimit {
+		t.Fatalf("len(entries) = %d, want <= %d", len(m.entries), m.recentLimit)
 	}
 	if m.summary == "" {
 		t.Fatal("summary should not be empty")
@@ -21,7 +21,7 @@ func TestManagerCompactsEntries(t *testing.T) {
 }
 
 func TestBuildPromptIncludesRules(t *testing.T) {
-	m := NewManager(4000)
+	m := NewManager(1000, 0, 0)
 	got := m.BuildPrompt("hello", nil, nil, prompt.Set{OrchestratorRules: "RULES"})
 	if !strings.Contains(got, "RULES") {
 		t.Fatal("BuildPrompt() should include prompt rules")
@@ -29,7 +29,7 @@ func TestBuildPromptIncludesRules(t *testing.T) {
 }
 
 func TestBuildAnswerPromptIncludesDraft(t *testing.T) {
-	m := NewManager(4000)
+	m := NewManager(1000, 0, 0)
 	m.Add("tool", "file_read", "README contents")
 	got := m.BuildAnswerPrompt("README를 요약해줘", "초안 요약")
 	if !strings.Contains(got, "초안 요약") {
@@ -41,7 +41,7 @@ func TestBuildAnswerPromptIncludesDraft(t *testing.T) {
 }
 
 func TestFitEntriesPreservesNewest(t *testing.T) {
-	m := NewManager(500)
+	m := NewManager(1000, 0, 0)
 	for i := 0; i < 10; i++ {
 		m.Add("user", "", strings.Repeat("x", 20))
 	}
@@ -55,7 +55,7 @@ func TestFitEntriesPreservesNewest(t *testing.T) {
 
 func TestBuildPromptRespectsBudget(t *testing.T) {
 	budget := 300
-	m := NewManager(budget)
+	m := NewManager(budget, 0, 0)
 	for i := 0; i < 5; i++ {
 		m.Add("user", "", strings.Repeat("a", 100))
 	}

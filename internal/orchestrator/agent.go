@@ -21,15 +21,16 @@ import (
 )
 
 type Agent struct {
-	Client   *ollama.Client
-	Registry *tools.Registry
-	Memory   *memory.Manager
-	RAG      rag.Index
-	Config   config.Config
-	Logger   *slog.Logger
-	WorkDir  string
-	TraceID  string
-	Prompts  prompt.Set
+	Client    *ollama.Client
+	Registry  *tools.Registry
+	Memory    *memory.Manager
+	RAG       rag.Index
+	Config    config.Config
+	Logger    *slog.Logger
+	WorkDir   string
+	TraceID   string
+	Prompts   prompt.Set
+	toolCache map[string]tools.Result
 }
 
 type action struct {
@@ -58,9 +59,10 @@ type UsageMetrics struct {
 }
 
 type RunResult struct {
-	Message string       `json:"message"`
-	Traces  []Trace      `json:"traces"`
-	Usage   UsageMetrics `json:"usage"`
+	Message   string       `json:"message"`
+	Traces    []Trace      `json:"traces"`
+	Usage     UsageMetrics `json:"usage"`
+	Truncated bool         `json:"truncated,omitempty"` // done_reason=="length" 응답 잘림
 }
 
 type RunHooks struct {
@@ -89,8 +91,11 @@ func (a *Agent) RunDetailedWithHooks(ctx context.Context, userPrompt string, hoo
 	}
 
 	a.Memory.Add("user", "", userPrompt)
-	a.notifyStatus(hooks, "RAG 근거 검색 중")
-	evidence := a.RAG.Search(userPrompt, 3)
+	var evidence []rag.Match
+	if !a.Config.DisableRAG {
+		a.notifyStatus(hooks, "RAG 근거 검색 중")
+		evidence = a.RAG.Search(userPrompt, 3)
+	}
 	traces := make([]Trace, 0, a.Config.MaxSteps*2)
 	var usage UsageMetrics
 	startTime := time.Now()
@@ -126,6 +131,11 @@ func (a *Agent) RunDetailedWithHooks(ctx context.Context, userPrompt string, hoo
 		usage.EvalTokens += resp.EvalCount
 		usage.TotalTokens = usage.PromptTokens + usage.EvalTokens
 
+		if resp.DoneReason == "length" {
+			a.Logger.Debug("orchestrator response truncated by context limit", "step", step)
+			a.Memory.Add("system", "", "응답이 잘렸습니다. JSON을 더 짧게 작성하세요: {\"type\":\"tool\",\"tool\":\"이름\",\"arguments\":{}} 또는 {\"type\":\"final\",\"message\":\"한 문장 답변\"}")
+		}
+
 		raw := strings.TrimSpace(resp.Message.Content)
 		a.Logger.Debug("orchestrator raw response", "step", step, "raw", raw)
 		modelTrace := Trace{Step: step, Kind: "model", Content: raw}
@@ -139,10 +149,21 @@ func (a *Agent) RunDetailedWithHooks(ctx context.Context, userPrompt string, hoo
 				a.Memory.Add("assistant", "", raw)
 			}
 			a.Memory.Add("system", "", "JSON만 출력: {\"type\":\"final\",\"message\":\"답변\"} 또는 {\"type\":\"tool\",\"tool\":\"이름\",\"arguments\":{}}")
-			if step == a.Config.MaxSteps {
-				return RunResult{Message: raw, Traces: traces}, nil
+			// step 소모 없이 즉시 재시도
+			if retryResp, retryErr := a.callModel(ctx, a.Memory.BuildPrompt(userPrompt, a.Registry.Specs(), evidence, a.Prompts)); retryErr == nil {
+				retryRaw := strings.TrimSpace(retryResp.Message.Content)
+				if retried, retryParseErr := parseAction(retryRaw); retryParseErr == nil {
+					act, err = retried, nil
+					raw = retryRaw
+					modelTrace.Content = raw
+				}
 			}
-			continue
+			if err != nil {
+				if step == a.Config.MaxSteps {
+					return RunResult{Message: raw, Traces: traces}, nil
+				}
+				continue
+			}
 		}
 		modelTrace.Tool = act.Tool
 		switch act.Type {
@@ -169,9 +190,10 @@ func (a *Agent) RunDetailedWithHooks(ctx context.Context, userPrompt string, hoo
 			if message == "" {
 				message = raw
 			}
+			var truncated bool
 			if hooks.OnFinalChunk != nil {
 				a.notifyStatus(hooks, "최종 응답 생성 중")
-				streamed, finalUsage, err := a.streamFinalAnswerWithUsage(ctx, userPrompt, message, hooks.OnFinalChunk, hooks.OnThinkingChunk)
+				streamed, finalUsage, isTruncated, err := a.streamFinalAnswerWithUsage(ctx, userPrompt, message, hooks.OnFinalChunk, hooks.OnThinkingChunk)
 				if err != nil {
 					return RunResult{Traces: traces, Usage: usage}, err
 				}
@@ -179,6 +201,7 @@ func (a *Agent) RunDetailedWithHooks(ctx context.Context, userPrompt string, hoo
 				usage.EvalTokens += finalUsage.EvalTokens
 				usage.TotalTokens = usage.PromptTokens + usage.EvalTokens
 				message = streamed
+				truncated = isTruncated
 				traces = append(traces, Trace{
 					Step:    step,
 					Kind:    "final",
@@ -191,7 +214,7 @@ func (a *Agent) RunDetailedWithHooks(ctx context.Context, userPrompt string, hoo
 			if hooks.OnUsage != nil {
 				hooks.OnUsage(usage)
 			}
-			return RunResult{Message: message, Traces: traces, Usage: usage}, nil
+			return RunResult{Message: message, Traces: traces, Usage: usage, Truncated: truncated}, nil
 		}
 		if act.Type != "tool" {
 			return RunResult{Message: raw, Traces: traces}, nil
@@ -218,6 +241,20 @@ func (a *Agent) RunDetailedWithHooks(ctx context.Context, userPrompt string, hoo
 		act = enrichAction(act, userPrompt)
 		stepTraces, err := a.executeTool(ctx, step, act, hooks)
 		traces = append(traces, stepTraces...)
+		if err != nil && apperrors.IsKind(err, apperrors.KindModel) {
+			// 인자 오류 → 피드백이 메모리에 있으므로 즉시 재시도 (step 소모 없음)
+			if retryResp, retryErr := a.callModel(ctx, a.Memory.BuildPrompt(userPrompt, a.Registry.Specs(), evidence, a.Prompts)); retryErr == nil {
+				retryRaw := strings.TrimSpace(retryResp.Message.Content)
+				if retried, parseErr := parseAction(retryRaw); parseErr == nil && retried.Type == "tool" {
+					retried = enrichAction(retried, userPrompt)
+					retryTraces, retryExecErr := a.executeTool(ctx, step, retried, hooks)
+					traces = append(traces, retryTraces...)
+					if retryExecErr == nil {
+						err = nil
+					}
+				}
+			}
+		}
 		if err != nil {
 			continue
 		}
@@ -238,8 +275,9 @@ func (a *Agent) callModel(ctx context.Context, prompt string) (ollama.ChatRespon
 				{Role: "system", Content: a.Prompts.OrchestratorSystem},
 				{Role: "user", Content: prompt},
 			},
-			Stream: false,
-			Think:  &thinkOff,
+			Stream:  false,
+			Think:   &thinkOff,
+			Options: a.Config.ModelOptions,
 		})
 		cancel()
 		if err == nil {
@@ -342,6 +380,18 @@ func (a *Agent) executeTool(ctx context.Context, step int, act action, hooks Run
 	a.notifyStatus(hooks, "도구 실행 중: "+act.Tool)
 	a.Memory.Add("assistant", "", fmt.Sprintf("tool request: %s %v", act.Tool, act.Arguments))
 	start := time.Now()
+
+	cacheKey := toolCacheKey(act.Tool, act.Arguments)
+	if a.toolCache != nil {
+		if cached, ok := a.toolCache[cacheKey]; ok {
+			a.Logger.Debug("tool cache hit", "tool", act.Tool)
+			summary := summarizer.Summarize(act.Tool, cached)
+			trace := Trace{Step: step, Kind: "tool", Tool: act.Tool, Arguments: act.Arguments, Reason: act.Reason, DurationMS: 0, Content: summary}
+			a.Memory.Add("tool", act.Tool, summary)
+			return []Trace{trace}, nil
+		}
+	}
+
 	toolCtx, toolCancel := context.WithTimeout(ctx, a.Config.Timeout())
 	result, err := a.Registry.Run(toolCtx, act.Tool, tools.Invocation{
 		RawArgs:  act.Arguments,
@@ -371,13 +421,17 @@ func (a *Agent) executeTool(ctx context.Context, step int, act action, hooks Run
 		a.Memory.Add("tool", act.Tool, feedback)
 		return []Trace{trace}, err
 	}
+	if a.toolCache == nil {
+		a.toolCache = make(map[string]tools.Result)
+	}
+	a.toolCache[cacheKey] = result
 	summary := summarizer.Summarize(act.Tool, result)
 	trace.Content = summary
 	a.Memory.Add("tool", act.Tool, summary)
 	return []Trace{trace}, nil
 }
 
-func (a *Agent) streamFinalAnswerWithUsage(ctx context.Context, userPrompt, draft string, onChunk func(string) error, onThinking func(string) error) (string, UsageMetrics, error) {
+func (a *Agent) streamFinalAnswerWithUsage(ctx context.Context, userPrompt, draft string, onChunk func(string) error, onThinking func(string) error) (string, UsageMetrics, bool, error) {
 	stepCtx, cancel := context.WithTimeout(ctx, a.Config.Timeout())
 	defer cancel()
 
@@ -390,6 +444,7 @@ func (a *Agent) streamFinalAnswerWithUsage(ctx context.Context, userPrompt, draf
 	finalPrompt := a.Memory.BuildAnswerPrompt(userPrompt, draft)
 	var b strings.Builder
 	var usage UsageMetrics
+	var truncated bool
 	err := a.Client.ChatStream(stepCtx, ollama.ChatRequest{
 		Model: a.Config.Model,
 		Messages: []ollama.Message{
@@ -409,11 +464,14 @@ func (a *Agent) streamFinalAnswerWithUsage(ctx context.Context, userPrompt, draf
 			usage.PromptTokens = chunk.PromptEvalCount
 			usage.EvalTokens = chunk.EvalCount
 			usage.TotalTokens = usage.PromptTokens + usage.EvalTokens
+			if chunk.DoneReason == "length" {
+				truncated = true
+			}
 		}
 		return nil
 	})
 	if err != nil {
-		return "", usage, err
+		return "", usage, false, err
 	}
 	message := strings.TrimSpace(b.String())
 	// 모델이 JSON 형태로 재응답하는 경우 message 필드만 추출
@@ -424,12 +482,12 @@ func (a *Agent) streamFinalAnswerWithUsage(ctx context.Context, userPrompt, draf
 		message = strings.TrimSpace(draft)
 	}
 	if message == "" {
-		return "", usage, apperrors.New(apperrors.KindModel, "orchestrator.streamFinalAnswer", "최종 응답이 비어 있습니다", nil)
+		return "", usage, false, apperrors.New(apperrors.KindModel, "orchestrator.streamFinalAnswer", "최종 응답이 비어 있습니다", nil)
 	}
 	if err := onChunk(message); err != nil {
-		return "", usage, err
+		return "", usage, false, err
 	}
-	return message, usage, nil
+	return message, usage, truncated, nil
 }
 
 func (a *Agent) notifyStatus(hooks RunHooks, status string) {
@@ -594,6 +652,12 @@ func enrichAction(act action, userPrompt string) action {
 				act.Arguments["path"] = "README.md"
 			}
 		}
+	case "file_edit", "fileedit", "edit_file":
+		if _, ok := act.Arguments["path"]; !ok {
+			if strings.Contains(strings.ToLower(userPrompt), "readme.md") {
+				act.Arguments["path"] = "README.md"
+			}
+		}
 	case "grep_search", "grepsearch", "grep":
 		if _, ok := act.Arguments["pattern"]; !ok {
 			if kw := extractKeyword(userPrompt); kw != "" {
@@ -724,6 +788,11 @@ func buildSchemaHint(toolName string, schema map[string]any) string {
 		added++
 	}
 	return fmt.Sprintf(`{"type":"tool","tool":%q,"arguments":{%s}}`, toolName, strings.Join(parts, ","))
+}
+
+func toolCacheKey(toolName string, args map[string]any) string {
+	b, _ := json.Marshal(args)
+	return toolName + ":" + string(b)
 }
 
 func (a *Agent) normalizeRequestedTool(name string) string {

@@ -9,6 +9,8 @@ import (
 func Apply(cfg config.Config) (config.Config, string) {
 	profile := resolveProfile(cfg.ModelProfile, cfg.Model)
 	switch profile {
+	case "small":
+		return applySmall(cfg), profile
 	case "gemma":
 		return applyGemma(cfg), profile
 	case "qwen":
@@ -26,10 +28,16 @@ func resolveProfile(requested, model string) string {
 	switch requested {
 	case "manual":
 		return "default"
-	case "gemma", "qwen", "llama3", "deepseek":
+	case "small", "gemma", "qwen", "llama3", "deepseek":
 		return requested
 	}
 	lower := strings.ToLower(model)
+	// 크기 마커 감지 — 패밀리 감지보다 먼저 확인
+	for _, marker := range []string{"0.5b", ":1b", "-1b", ":2b", "-2b", "1.5b", "mini", "tiny"} {
+		if strings.Contains(lower, marker) {
+			return "small"
+		}
+	}
 	switch {
 	case strings.Contains(lower, "gemma"):
 		return "gemma"
@@ -42,6 +50,35 @@ func resolveProfile(requested, model string) string {
 	default:
 		return "default"
 	}
+}
+
+func applySmall(cfg config.Config) config.Config {
+	if cfg.PromptProfile == "default" {
+		cfg.PromptProfile = "small"
+	}
+	if cfg.MaxSteps == 6 {
+		cfg.MaxSteps = 4
+	}
+	if cfg.ContextCharBudget == 12000 {
+		cfg.ContextCharBudget = 5500 // num_ctx:2048 기준 한국어 약 4000~6000자
+	}
+	if !cfg.DisableRAG {
+		cfg.DisableRAG = true
+	}
+	if len(cfg.ModelOptions) == 0 {
+		cfg.ModelOptions = map[string]any{
+			"temperature": 0.1,
+			"num_predict": 512,  // 300→512: JSON 응답 잘림 방지
+			"num_ctx":     2048, // 소형 모델 컨텍스트 윈도우 명시
+		}
+	}
+	if cfg.MaxToolsInPrompt == 0 {
+		cfg.MaxToolsInPrompt = 8
+	}
+	if cfg.MemoryRecentLimit == 0 {
+		cfg.MemoryRecentLimit = 20
+	}
+	return cfg
 }
 
 func applyGemma(cfg config.Config) config.Config {

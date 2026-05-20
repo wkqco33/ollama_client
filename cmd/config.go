@@ -10,10 +10,10 @@ import (
 
 	"ollama_client/internal/app"
 	"ollama_client/internal/apperrors"
-	"ollama_client/internal/benchmark"
 	"ollama_client/internal/config"
 	"ollama_client/internal/modelprofile"
 	"ollama_client/internal/prompt"
+	"ollama_client/internal/ui"
 )
 
 func newConfigCmd() *cobra.Command {
@@ -25,8 +25,104 @@ func newConfigCmd() *cobra.Command {
 	cmd.AddCommand(newConfigInitCmd())
 	cmd.AddCommand(newConfigShowCmd())
 	cmd.AddCommand(newConfigProfileCmd())
+	cmd.AddCommand(newConfigSetCmd())
 
 	return cmd
+}
+
+func newConfigSetCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "set",
+		Short: "설정 값을 업데이트합니다",
+	}
+	cmd.AddCommand(newConfigSetModelCmd())
+	cmd.AddCommand(newConfigSetProfileCmd())
+	return cmd
+}
+
+var validProfiles = []string{"auto", "manual", "small", "gemma", "qwen", "llama3", "deepseek"}
+
+func newConfigSetProfileCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "profile <name>",
+		Short: "모델 프로파일을 설정합니다 (auto|manual|small|gemma|qwen|llama3|deepseek)",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			name := args[0]
+			valid := false
+			for _, p := range validProfiles {
+				if p == name {
+					valid = true
+					break
+				}
+			}
+			if !valid {
+				return apperrors.New(apperrors.KindUsage, "cmd.configSetProfile",
+					fmt.Sprintf("유효하지 않은 프로파일: '%s'. 가능한 값: auto, manual, small, gemma, qwen, llama3, deepseek", name), nil)
+			}
+			runtime, err := app.RuntimeFromContext(cmd.Context())
+			if err != nil {
+				return err
+			}
+			runtime.Config.ModelProfile = name
+			if err := runtime.Config.Save(true); err != nil {
+				return err
+			}
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "모델 프로파일이 '%s'로 설정됐습니다: %s\n", name, runtime.Config.Path)
+			if err != nil {
+				return apperrors.New(apperrors.KindIO, "cmd.configSetProfile", "결과를 출력하지 못했습니다", err)
+			}
+			return nil
+		},
+	}
+}
+
+func newConfigSetModelCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "model [name]",
+		Short: "기본 모델을 설정합니다. 인자 없이 실행하면 설치된 모델 목록에서 선택합니다",
+		Args:  cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			runtime, err := app.RuntimeFromContext(cmd.Context())
+			if err != nil {
+				return err
+			}
+
+			var modelName string
+			if len(args) == 1 {
+				modelName = args[0]
+			} else {
+				client := newOllamaClient(runtime)
+				models, err := client.ListModels(cmd.Context())
+				if err != nil {
+					return err
+				}
+				if len(models) == 0 {
+					return apperrors.New(apperrors.KindConfig, "cmd.configSetModel", "설치된 모델이 없습니다. 먼저 ollama pull로 모델을 설치하세요", nil)
+				}
+				names := make([]string, len(models))
+				for i, m := range models {
+					names[i] = fmt.Sprintf("%-36s %s", m.Name, formatBytes(m.Size))
+				}
+				terminal := ui.NewTerminal(cmd.OutOrStdout(), cmd.ErrOrStderr(), true)
+				idx, err := terminal.SelectFromList("기본 모델 선택", names)
+				if err != nil {
+					return err
+				}
+				modelName = models[idx].Name
+			}
+
+			runtime.Config.Model = modelName
+			if err := runtime.Config.Save(true); err != nil {
+				return err
+			}
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "기본 모델이 '%s'로 설정됐습니다: %s\n", modelName, runtime.Config.Path)
+			if err != nil {
+				return apperrors.New(apperrors.KindIO, "cmd.configSetModel", "결과를 출력하지 못했습니다", err)
+			}
+			return nil
+		},
+	}
 }
 
 func newConfigInitCmd() *cobra.Command {
@@ -124,10 +220,6 @@ func writeExamples(cfg config.Config) error {
 	if promptDir == "" {
 		promptDir = config.DefaultPromptTemplateDir(cfg.Path)
 	}
-	benchmarkDir := cfg.BenchmarkDir
-	if benchmarkDir == "" {
-		benchmarkDir = config.DefaultBenchmarkDir(cfg.Path)
-	}
 	if err := os.MkdirAll(promptDir, 0o755); err != nil {
 		return apperrors.New(apperrors.KindIO, "cmd.writeExamples", "프롬프트 디렉터리를 생성하지 못했습니다", err)
 	}
@@ -141,24 +233,6 @@ func writeExamples(cfg config.Config) error {
 		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 			return apperrors.New(apperrors.KindIO, "cmd.writeExamples", "프롬프트 예제 파일을 저장하지 못했습니다", err)
 		}
-	}
-
-	if err := os.MkdirAll(benchmarkDir, 0o755); err != nil {
-		return apperrors.New(apperrors.KindIO, "cmd.writeExamples", "벤치마크 디렉터리를 생성하지 못했습니다", err)
-	}
-	suite := benchmark.Suite{
-		Name: "example",
-		Cases: []benchmark.Case{
-			{Name: "readme-summary", Prompt: "README.md 읽고 요약해줘", ExpectContains: []string{"cli", "ollama"}},
-			{Name: "project-structure", Prompt: "현재 프로젝트 구조를 요약해줘", ExpectContains: []string{"cmd", "internal"}},
-		},
-	}
-	payload, err := json.MarshalIndent(suite, "", "  ")
-	if err != nil {
-		return apperrors.New(apperrors.KindInternal, "cmd.writeExamples", "벤치마크 예제를 직렬화하지 못했습니다", err)
-	}
-	if err := os.WriteFile(filepath.Join(benchmarkDir, "example-suite.json"), append(payload, '\n'), 0o644); err != nil {
-		return apperrors.New(apperrors.KindIO, "cmd.writeExamples", "벤치마크 예제 파일을 저장하지 못했습니다", err)
 	}
 	return nil
 }

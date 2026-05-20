@@ -15,6 +15,10 @@ func Summarize(toolName string, result tools.Result) string {
 	switch toolName {
 	case "file_read":
 		return summarizeFileRead(result)
+	case "file_edit":
+		return content // 성공 메시지가 짧으므로 그대로 반환
+	case "file_find":
+		return summarizeFind(result)
 	case "grep_search":
 		return summarizeGrep(result)
 	case "shell_run":
@@ -37,6 +41,15 @@ func summarizeFileRead(result tools.Result) string {
 		prefix = fmt.Sprintf("file %s", path)
 	}
 	return prefix + ":\n" + strings.Join(lines, "\n") + suffixIfTrimmed(content, lines)
+}
+
+func summarizeFind(result tools.Result) string {
+	content := strings.TrimSpace(result.Content)
+	lines := strings.Split(content, "\n")
+	if len(lines) > 20 {
+		lines = lines[:20]
+	}
+	return "found files:\n" + strings.Join(lines, "\n") + suffixIfTrimmed(content, lines)
 }
 
 func summarizeGrep(result tools.Result) string {

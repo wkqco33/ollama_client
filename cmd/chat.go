@@ -37,6 +37,9 @@ func newChatCmd() *cobra.Command {
 			}
 			runtime := sessionCtx.Runtime
 			client := newOllamaClient(runtime)
+			if err := ensureModelAvailable(cmd.Context(), client, sessionCtx.Terminal, runtime.Config.Model); err != nil {
+				return err
+			}
 			prompts := prompt.Load(runtime.Config)
 
 			messages := make([]ollama.Message, 0, len(sessionCtx.History)+2)
@@ -47,10 +50,13 @@ func newChatCmd() *cobra.Command {
 				}
 			}
 
+			var initSysContent string
 			if systemPrompt != "" {
+				initSysContent = systemPrompt
 				messages = append(messages, ollama.Message{Role: "system", Content: systemPrompt})
 			} else if len(sessionCtx.History) == 0 && strings.TrimSpace(prompts.ChatSystem) != "" {
-				messages = append(messages, ollama.Message{Role: "system", Content: prompts.ChatSystem})
+				initSysContent = strings.TrimSpace(prompts.ChatSystem)
+				messages = append(messages, ollama.Message{Role: "system", Content: initSysContent})
 			}
 
 			// 인자가 있거나 파이프로 입력이 들어오면 단발성 실행
@@ -91,6 +97,38 @@ func newChatCmd() *cobra.Command {
 					break
 				}
 
+				if strings.HasPrefix(input, "/") {
+					parts := strings.Fields(input)
+					switch parts[0] {
+					case "/help":
+						fmt.Fprintln(cmd.OutOrStdout(), chatSlashHelp)
+					case "/clear":
+						messages = messages[:0]
+						if initSysContent != "" {
+							messages = append(messages, ollama.Message{Role: "system", Content: initSysContent})
+						}
+						sessionCtx.Terminal.WriteErrorLine("컨텍스트가 초기화됐습니다.")
+					case "/model":
+						if len(parts) < 2 {
+							sessionCtx.Terminal.WriteErrorLine("사용법: /model <이름>")
+						} else {
+							slashApplyModel(parts[1], runtime)
+							sessionCtx.Terminal.WriteErrorLine(fmt.Sprintf("모델이 '%s'로 전환됐습니다.", parts[1]))
+						}
+					case "/profile":
+						if len(parts) < 2 {
+							sessionCtx.Terminal.WriteErrorLine("사용법: /profile <이름>")
+						} else if err := slashApplyProfile(parts[1], runtime); err != nil {
+							sessionCtx.Terminal.WriteErrorLine(err.Error())
+						} else {
+							sessionCtx.Terminal.WriteErrorLine(fmt.Sprintf("프로파일이 '%s'로 전환됐습니다.", parts[1]))
+						}
+					default:
+						sessionCtx.Terminal.WriteErrorLine(fmt.Sprintf("알 수 없는 명령어: %s  /help 로 도움말 확인", parts[0]))
+					}
+					continue
+				}
+
 				if err := runChatStep(cmd, client, sessionCtx.Terminal, sessionCtx.Store, sessionCtx.Record, &messages, input, runtime); err != nil {
 					sessionCtx.Terminal.WriteErrorLine("에러: " + err.Error())
 				}
@@ -123,6 +161,7 @@ func runChatStep(cmd *cobra.Command, client *ollama.Client, terminal *ui.Termina
 	var thinkingStarted, contentStarted bool
 	var responseBuilder strings.Builder
 	var promptTokens, evalTokens int
+	var truncated bool
 	startTime := time.Now()
 
 	err := client.ChatStream(ctx, ollama.ChatRequest{
@@ -158,6 +197,9 @@ func runChatStep(cmd *cobra.Command, client *ollama.Client, terminal *ui.Termina
 		if chunk.Done {
 			promptTokens = chunk.PromptEvalCount
 			evalTokens = chunk.EvalCount
+			if chunk.DoneReason == "length" {
+				truncated = true
+			}
 		}
 		return nil
 	})
@@ -167,6 +209,10 @@ func runChatStep(cmd *cobra.Command, client *ollama.Client, terminal *ui.Termina
 
 	if wroteOutput {
 		fmt.Fprintln(cmd.OutOrStdout())
+	}
+
+	if truncated {
+		terminal.WriteErrorLine("경고: 응답이 컨텍스트 한도로 잘렸습니다 (더 큰 모델 또는 --model 옵션 권장)")
 	}
 
 	duration := time.Since(startTime).Milliseconds()

@@ -25,6 +25,7 @@ import (
 func newRunCmd() *cobra.Command {
 	var sessionID string
 	var forkSession bool
+	var dryRun bool
 	cmd := &cobra.Command{
 		Use:   "run [prompt]",
 		Short: "도구/RAG/MCP를 포함한 에이전트 실행",
@@ -36,6 +37,9 @@ func newRunCmd() *cobra.Command {
 			}
 			runtime := sessionCtx.Runtime
 			client := newOllamaClient(runtime)
+			if err := ensureModelAvailable(cmd.Context(), client, sessionCtx.Terminal, runtime.Config.Model); err != nil {
+				return err
+			}
 			registry := tools.NewRegistry(tools.Builtin(runtime.Config)...)
 			manager := mcp.NewManager(runtime.Config, runtime.Logger)
 			defer manager.Close()
@@ -48,7 +52,7 @@ func newRunCmd() *cobra.Command {
 				return err
 			}
 			prompts := prompt.Load(runtime.Config)
-			mem := memory.NewManager(runtime.Config.ContextCharBudget)
+			mem := memory.NewManager(runtime.Config.ContextCharBudget, runtime.Config.MaxToolsInPrompt, runtime.Config.MemoryRecentLimit)
 
 			agent := &orchestrator.Agent{
 				Client:   client,
@@ -72,7 +76,7 @@ func newRunCmd() *cobra.Command {
 				if err != nil {
 					return err
 				}
-				return runAgentStep(cmd, agent, sessionCtx.Terminal, sessionCtx.Store, sessionCtx.Record, userPrompt, runtime)
+				return runAgentStep(cmd, agent, sessionCtx.Terminal, sessionCtx.Store, sessionCtx.Record, userPrompt, runtime, dryRun)
 			}
 
 			// 인터랙티브 REPL 모드
@@ -102,7 +106,40 @@ func newRunCmd() *cobra.Command {
 					break
 				}
 
-				if err := runAgentStep(cmd, agent, sessionCtx.Terminal, sessionCtx.Store, sessionCtx.Record, input, runtime); err != nil {
+				if strings.HasPrefix(input, "/") {
+					parts := strings.Fields(input)
+					switch parts[0] {
+					case "/help":
+						fmt.Fprintln(cmd.OutOrStdout(), runSlashHelp)
+					case "/tools":
+						slashPrintTools(cmd.OutOrStdout(), agent.Registry.Specs())
+					case "/clear":
+						agent.Memory = memory.NewManager(runtime.Config.ContextCharBudget, runtime.Config.MaxToolsInPrompt, runtime.Config.MemoryRecentLimit)
+						sessionCtx.Terminal.WriteErrorLine("메모리가 초기화됐습니다.")
+					case "/model":
+						if len(parts) < 2 {
+							sessionCtx.Terminal.WriteErrorLine("사용법: /model <이름>")
+						} else {
+							slashApplyModel(parts[1], runtime)
+							agent.Config.Model = parts[1]
+							sessionCtx.Terminal.WriteErrorLine(fmt.Sprintf("모델이 '%s'로 전환됐습니다.", parts[1]))
+						}
+					case "/profile":
+						if len(parts) < 2 {
+							sessionCtx.Terminal.WriteErrorLine("사용법: /profile <이름>")
+						} else if err := slashApplyProfile(parts[1], runtime); err != nil {
+							sessionCtx.Terminal.WriteErrorLine(err.Error())
+						} else {
+							agent.Config = runtime.Config
+							sessionCtx.Terminal.WriteErrorLine(fmt.Sprintf("프로파일이 '%s'로 전환됐습니다.", parts[1]))
+						}
+					default:
+						sessionCtx.Terminal.WriteErrorLine(fmt.Sprintf("알 수 없는 명령어: %s  /help 로 도움말 확인", parts[0]))
+					}
+					continue
+				}
+
+				if err := runAgentStep(cmd, agent, sessionCtx.Terminal, sessionCtx.Store, sessionCtx.Record, input, runtime, dryRun); err != nil {
 					sessionCtx.Terminal.WriteErrorLine("에러: " + err.Error())
 				}
 			}
@@ -111,10 +148,11 @@ func newRunCmd() *cobra.Command {
 	}
 	cmd.Flags().StringVar(&sessionID, "session", "", "이어갈 세션 ID")
 	cmd.Flags().BoolVar(&forkSession, "fork-session", false, "기존 세션을 복제해 새 세션으로 실행")
+	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "도구를 실행하지 않고 계획만 출력합니다")
 	return cmd
 }
 
-func runAgentStep(cmd *cobra.Command, agent *orchestrator.Agent, terminal *ui.Terminal, store *session.Store, record *session.Record, userPrompt string, runtime *app.Runtime) error {
+func runAgentStep(cmd *cobra.Command, agent *orchestrator.Agent, terminal *ui.Terminal, store *session.Store, record *session.Record, userPrompt string, runtime *app.Runtime, dryRun bool) error {
 	appendMessage(store, record, "user", "", userPrompt, nil)
 
 	totalTimeout := runtime.Config.Timeout() * time.Duration(runtime.Config.MaxSteps+2)
@@ -150,6 +188,11 @@ func runAgentStep(cmd *cobra.Command, agent *orchestrator.Agent, terminal *ui.Te
 			return terminal.WriteOutput(chunk)
 		},
 		OnToolApproval: func(tool string, args map[string]any) (bool, error) {
+			if dryRun {
+				argsJSON, _ := json.Marshal(args)
+				fmt.Fprintf(cmd.ErrOrStderr(), "[dry-run] 도구: %-20s %s\n", tool, argsJSON)
+				return false, nil
+			}
 			return terminal.ConfirmToolExecution(tool, args)
 		},
 	})
@@ -167,6 +210,10 @@ func runAgentStep(cmd *cobra.Command, agent *orchestrator.Agent, terminal *ui.Te
 		if err := terminal.WriteLongOutput(strings.TrimSpace(runResult.Message)); err != nil {
 			return err
 		}
+	}
+
+	if runResult.Truncated {
+		terminal.WriteErrorLine("경고: 응답이 컨텍스트 한도로 잘렸습니다 (더 큰 모델 또는 --model 옵션 권장)")
 	}
 
 	if runtime.ShowTrace {

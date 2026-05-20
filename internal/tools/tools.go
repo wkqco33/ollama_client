@@ -165,6 +165,8 @@ func Builtin(config config.Config) []Tool {
 	return []Tool{
 		FileReadTool{},
 		FileWriteTool{},
+		FileEditTool{},
+		FileFindTool{},
 		GrepSearchTool{},
 		ShellRunTool{},
 		HTTPFetchTool{},
@@ -174,17 +176,18 @@ func Builtin(config config.Config) []Tool {
 type FileReadTool struct{}
 
 type fileReadArgs struct {
-	Path      string `json:"path"`
-	Filename  string `json:"filename"`
-	File      string `json:"file"`
-	MaxBytes  int    `json:"max_bytes"`
-	LineStart int    `json:"line_start"`
-	StartLine int    `json:"start_line"`
-	LineEnd   int    `json:"line_end"`
-	EndLine   int    `json:"end_line"`
-	Count     int    `json:"count"`
-	Lines     int    `json:"lines"`
-	NumLines  int    `json:"num_lines"`
+	Path        string `json:"path"`
+	Filename    string `json:"filename"`
+	File        string `json:"file"`
+	MaxBytes    int    `json:"max_bytes"`
+	LineStart   int    `json:"line_start"`
+	StartLine   int    `json:"start_line"`
+	LineEnd     int    `json:"line_end"`
+	EndLine     int    `json:"end_line"`
+	Count       int    `json:"count"`
+	Lines       int    `json:"lines"`
+	NumLines    int    `json:"num_lines"`
+	LineNumbers bool   `json:"line_numbers"`
 }
 
 func (FileReadTool) Spec() Spec {
@@ -195,11 +198,12 @@ func (FileReadTool) Spec() Spec {
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"path":       map[string]any{"type": "string"},
-				"max_bytes":  map[string]any{"type": "integer", "default": 4000},
-				"line_start": map[string]any{"type": "integer"},
-				"line_end":   map[string]any{"type": "integer"},
-				"count":      map[string]any{"type": "integer"},
+				"path":         map[string]any{"type": "string"},
+				"max_bytes":    map[string]any{"type": "integer", "default": 4000},
+				"line_start":   map[string]any{"type": "integer"},
+				"line_end":     map[string]any{"type": "integer"},
+				"count":        map[string]any{"type": "integer"},
+				"line_numbers": map[string]any{"type": "boolean", "description": "true이면 라인 번호를 붙여서 반환"},
 			},
 			"required": []string{"path"},
 		},
@@ -292,7 +296,7 @@ func (FileReadTool) Call(_ context.Context, inv Invocation) (Result, error) {
 		if start > end || start > len(lines) {
 			return Result{}, apperrors.New(apperrors.KindTool, "tools.FileReadTool", "유효하지 않은 줄 범위입니다", nil)
 		}
-		content := strings.Join(lines[start-1:end], "\n")
+		content := addLineNumbers(args.LineNumbers, lines[start-1:end], start)
 		if len(content) > args.MaxBytes {
 			content = content[:args.MaxBytes]
 		}
@@ -309,9 +313,9 @@ func (FileReadTool) Call(_ context.Context, inv Invocation) (Result, error) {
 	if len(data) > args.MaxBytes {
 		data = data[:args.MaxBytes]
 	}
-
+	content := addLineNumbers(args.LineNumbers, strings.Split(string(data), "\n"), 1)
 	return Result{
-		Content: string(data),
+		Content: content,
 		Meta: map[string]any{
 			"path":  resolved,
 			"type":  "file",
@@ -372,6 +376,196 @@ func (FileWriteTool) Call(_ context.Context, inv Invocation) (Result, error) {
 			"bytes": len(args.Content),
 		},
 	}, nil
+}
+
+type FileEditTool struct{}
+
+type fileEditArgs struct {
+	Path       string `json:"path"`
+	OldString  string `json:"old_string"`
+	NewString  string `json:"new_string"`
+	ReplaceAll bool   `json:"replace_all"`
+}
+
+func (FileEditTool) Spec() Spec {
+	return Spec{
+		Name:        "file_edit",
+		Description: "파일의 특정 텍스트를 교체합니다. 먼저 file_read로 정확한 텍스트를 확인하세요",
+		Source:      "local",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"path":        map[string]any{"type": "string"},
+				"old_string":  map[string]any{"type": "string", "description": "교체할 기존 텍스트 (정확히 일치해야 함)"},
+				"new_string":  map[string]any{"type": "string", "description": "교체할 새 텍스트"},
+				"replace_all": map[string]any{"type": "boolean", "description": "true면 모든 일치 교체, false면 첫 번째만 (기본 false)"},
+			},
+			"required": []string{"path", "old_string", "new_string"},
+		},
+	}
+}
+
+func (FileEditTool) Call(_ context.Context, inv Invocation) (Result, error) {
+	args := fileEditArgs{}
+	if err := DecodeArgs(inv.RawArgs, &args); err != nil {
+		return Result{}, err
+	}
+	if args.Path == "" {
+		return Result{}, apperrors.New(apperrors.KindModel, "tools.FileEditTool", "path가 비어 있습니다", nil)
+	}
+	if args.OldString == "" {
+		return Result{}, apperrors.New(apperrors.KindModel, "tools.FileEditTool", "old_string이 비어 있습니다", nil)
+	}
+
+	resolved, err := resolvePath(inv.WorkDir, args.Path)
+	if err != nil {
+		return Result{}, err
+	}
+
+	data, err := os.ReadFile(resolved)
+	if err != nil {
+		return Result{}, apperrors.New(apperrors.KindTool, "tools.FileEditTool", "파일을 읽지 못했습니다", err)
+	}
+
+	content := string(data)
+	count := strings.Count(content, args.OldString)
+	if count == 0 {
+		return Result{}, apperrors.New(apperrors.KindModel, "tools.FileEditTool",
+			"해당 텍스트를 찾을 수 없습니다. file_read로 정확한 내용을 먼저 확인하세요", nil)
+	}
+	if count > 1 && !args.ReplaceAll {
+		return Result{}, apperrors.New(apperrors.KindModel, "tools.FileEditTool",
+			fmt.Sprintf("%d개의 일치가 있습니다. replace_all:true 또는 더 구체적인 텍스트를 사용하세요", count), nil)
+	}
+
+	var updated string
+	if args.ReplaceAll {
+		updated = strings.ReplaceAll(content, args.OldString, args.NewString)
+	} else {
+		updated = strings.Replace(content, args.OldString, args.NewString, 1)
+	}
+
+	if err := os.WriteFile(resolved, []byte(updated), 0o644); err != nil {
+		return Result{}, apperrors.New(apperrors.KindTool, "tools.FileEditTool", "파일을 저장하지 못했습니다", err)
+	}
+
+	replaced := count
+	if !args.ReplaceAll {
+		replaced = 1
+	}
+	return Result{
+		Content: fmt.Sprintf("파일 수정 완료 (%d곳 교체)", replaced),
+		Meta: map[string]any{
+			"path":     resolved,
+			"replaced": replaced,
+		},
+	}, nil
+}
+
+type FileFindTool struct{}
+
+type fileFindArgs struct {
+	Pattern    string `json:"pattern"`
+	Dir        string `json:"dir"`
+	MaxDepth   int    `json:"max_depth"`
+	MaxResults int    `json:"max_results"`
+}
+
+var skipDirs = map[string]bool{
+	".git": true, "node_modules": true, ".cache": true,
+	"vendor": true, "dist": true, "build": true, ".idea": true, ".vscode": true,
+}
+
+func (FileFindTool) Spec() Spec {
+	return Spec{
+		Name:        "file_find",
+		Description: "파일명 패턴으로 파일을 검색합니다",
+		Source:      "local",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"pattern":     map[string]any{"type": "string", "description": "파일명 glob 패턴 (예: *.go, main.*)"},
+				"dir":         map[string]any{"type": "string", "description": "검색 시작 디렉터리 (기본 '.')"},
+				"max_depth":   map[string]any{"type": "integer", "description": "최대 탐색 깊이 (기본 4)"},
+				"max_results": map[string]any{"type": "integer", "description": "최대 결과 수 (기본 30)"},
+			},
+			"required": []string{"pattern"},
+		},
+	}
+}
+
+func (FileFindTool) Call(_ context.Context, inv Invocation) (Result, error) {
+	args := fileFindArgs{}
+	if err := DecodeArgs(inv.RawArgs, &args); err != nil {
+		return Result{}, err
+	}
+	if args.Pattern == "" {
+		return Result{}, apperrors.New(apperrors.KindModel, "tools.FileFindTool", "pattern이 비어 있습니다", nil)
+	}
+	if args.Dir == "" {
+		args.Dir = "."
+	}
+	if args.MaxDepth <= 0 {
+		args.MaxDepth = 4
+	}
+	if args.MaxResults <= 0 {
+		args.MaxResults = 30
+	}
+
+	startDir, err := resolvePath(inv.WorkDir, args.Dir)
+	if err != nil {
+		return Result{}, err
+	}
+
+	baseDepth := strings.Count(filepath.ToSlash(startDir), "/")
+	var matches []string
+
+	_ = filepath.WalkDir(startDir, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			if skipDirs[d.Name()] {
+				return filepath.SkipDir
+			}
+			depth := strings.Count(filepath.ToSlash(path), "/") - baseDepth
+			if depth >= args.MaxDepth {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		ok, _ := filepath.Match(args.Pattern, d.Name())
+		if ok {
+			rel, relErr := filepath.Rel(inv.WorkDir, path)
+			if relErr != nil {
+				rel = path
+			}
+			matches = append(matches, rel)
+			if len(matches) >= args.MaxResults {
+				return filepath.SkipAll
+			}
+		}
+		return nil
+	})
+
+	if len(matches) == 0 {
+		return Result{Content: "일치하는 파일이 없습니다.", Meta: map[string]any{"pattern": args.Pattern}}, nil
+	}
+	return Result{
+		Content: strings.Join(matches, "\n"),
+		Meta:    map[string]any{"pattern": args.Pattern, "count": len(matches)},
+	}, nil
+}
+
+func addLineNumbers(enabled bool, lines []string, startLine int) string {
+	if !enabled {
+		return strings.Join(lines, "\n")
+	}
+	var b strings.Builder
+	for i, line := range lines {
+		fmt.Fprintf(&b, "%d\t%s\n", startLine+i, line)
+	}
+	return strings.TrimRight(b.String(), "\n")
 }
 
 type GrepSearchTool struct{}

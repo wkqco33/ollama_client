@@ -3,15 +3,12 @@ package cmd
 import (
 	"encoding/json"
 	"fmt"
-	"os"
 	"sort"
 	"strings"
 
 	"github.com/spf13/cobra"
 
 	"ollama_client/internal/app"
-	"ollama_client/internal/apperrors"
-	"ollama_client/internal/benchmark"
 	"ollama_client/internal/orchestrator"
 	"ollama_client/internal/session"
 	"ollama_client/internal/ui"
@@ -26,7 +23,6 @@ func newSessionCmd() *cobra.Command {
 	cmd.AddCommand(newSessionShowCmd())
 	cmd.AddCommand(newSessionForkCmd())
 	cmd.AddCommand(newSessionReplayCmd())
-	cmd.AddCommand(newSessionExportBenchmarkCmd())
 	return cmd
 }
 
@@ -183,51 +179,6 @@ func newSessionReplayCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().IntVar(&fromStep, "from-step", 0, "이 step부터 출력합니다")
-	return cmd
-}
-
-func newSessionExportBenchmarkCmd() *cobra.Command {
-	var name string
-	var expects []string
-
-	cmd := &cobra.Command{
-		Use:   "export-benchmark [id] [path]",
-		Short: "세션을 벤치마크 케이스로 내보냅니다",
-		Args:  cobra.ExactArgs(2),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			runtime, err := app.RuntimeFromContext(cmd.Context())
-			if err != nil {
-				return err
-			}
-			store := session.NewStore(runtime.Config.SessionDir)
-			record, err := store.Load(args[0])
-			if err != nil {
-				return err
-			}
-			promptText := lastPrompt(record)
-			if promptText == "" {
-				return apperrors.New(apperrors.KindUsage, "cmd.sessionExportBenchmark", "내보낼 사용자 프롬프트를 찾지 못했습니다", nil)
-			}
-			if name == "" {
-				name = "session-" + record.ID
-			}
-			suite := benchmark.Suite{
-				Name: "exported-session",
-				Cases: []benchmark.Case{{
-					Name:           name,
-					Prompt:         promptText,
-					ExpectContains: expects,
-				}},
-			}
-			payload, err := json.MarshalIndent(suite, "", "  ")
-			if err != nil {
-				return err
-			}
-			return os.WriteFile(args[1], append(payload, '\n'), 0o644)
-		},
-	}
-	cmd.Flags().StringVar(&name, "name", "", "벤치마크 케이스 이름")
-	cmd.Flags().StringArrayVar(&expects, "expect", nil, "기대 문자열")
 	return cmd
 }
 

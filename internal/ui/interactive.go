@@ -28,6 +28,21 @@ func (t *Terminal) ConfirmToolExecution(tool string, args map[string]any) (bool,
 	return confirm, nil
 }
 
+func (t *Terminal) Confirm(title string) (bool, error) {
+	t.spinner.Stop()
+	var confirm bool
+	err := huh.NewConfirm().
+		Title(title).
+		Affirmative("Yes").
+		Negative("No").
+		Value(&confirm).
+		Run()
+	if err != nil {
+		return false, err
+	}
+	return confirm, nil
+}
+
 func (t *Terminal) SelectFromList(title string, items []string) (int, error) {
 	t.spinner.Stop()
 	if len(items) == 0 {

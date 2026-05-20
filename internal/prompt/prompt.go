@@ -19,6 +19,9 @@ func Load(cfg config.Config) Set {
 	if profile == "" {
 		profile = "default"
 	}
+	if profile == "small" {
+		set.OrchestratorRules = smallOrchestratorRules
+	}
 
 	load := func(name, fallback string) string {
 		path := filepath.Join(cfg.PromptTemplateDir, profile+"."+name+".txt")
@@ -37,6 +40,14 @@ func Load(cfg config.Config) Set {
 	set.OrchestratorRules = load("orchestrator_rules", set.OrchestratorRules)
 	return set
 }
+
+const smallOrchestratorRules = `JSON 한 개만 출력한다. 다른 텍스트 없음.
+{"type":"tool","tool":"도구명","arguments":{...}}
+{"type":"final","message":"최종 응답"}
+
+- 코드 블록 금지
+- 도구 결과가 있으면 반드시 final 응답
+- 도구가 실패하면 다른 방법 시도 또는 final`
 
 func Default() Set {
 	return Set{

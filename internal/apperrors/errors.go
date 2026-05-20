@@ -67,6 +67,11 @@ func UserMessage(err error, debug bool) string {
 	return "알 수 없는 오류가 발생했습니다"
 }
 
+func IsKind(err error, kind Kind) bool {
+	var e *Error
+	return errors.As(err, &e) && e.Kind == kind
+}
+
 func ExitCode(err error) int {
 	if err == nil {
 		return 0

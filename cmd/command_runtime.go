@@ -1,6 +1,10 @@
 package cmd
 
 import (
+	"context"
+	"fmt"
+	"strings"
+
 	"github.com/spf13/cobra"
 
 	"ollama_client/internal/app"
@@ -48,9 +52,47 @@ func requireModel(runtime *app.Runtime, op string) error {
 		return apperrors.New(apperrors.KindInternal, op, "runtime이 초기화되지 않았습니다", nil)
 	}
 	if runtime.Config.Model == "" {
-		return apperrors.New(apperrors.KindConfig, op, "모델 이름이 비어 있습니다. --model 또는 config init으로 설정하세요", nil)
+		return apperrors.New(apperrors.KindConfig, op, "모델 이름이 비어 있습니다. --model 또는 config set model <이름>으로 설정하세요", nil)
 	}
 	return nil
+}
+
+func ensureModelAvailable(ctx context.Context, client *ollama.Client, terminal *ui.Terminal, model string) error {
+	models, err := client.ListModels(ctx)
+	if err != nil {
+		// Ollama 서버 자체가 없는 경우 → 이후 chat/run에서 명확한 에러가 나므로 패스
+		return nil
+	}
+
+	target := model
+	if !strings.Contains(target, ":") {
+		target += ":latest"
+	}
+	for _, m := range models {
+		if m.Name == target || m.Name == model {
+			return nil
+		}
+	}
+
+	ok, err := terminal.Confirm(fmt.Sprintf("모델 '%s'이 로컬에 없습니다. 다운로드하시겠습니까?", model))
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return apperrors.New(apperrors.KindConfig, "ensureModelAvailable", "모델 다운로드를 취소했습니다", nil)
+	}
+
+	terminal.StartStatus(fmt.Sprintf("'%s' 다운로드 중...", model))
+	defer terminal.StopStatus()
+
+	return client.PullModel(ctx, model, func(p ollama.PullProgress) {
+		if p.Total > 0 {
+			pct := p.Completed * 100 / p.Total
+			terminal.UpdateStatus(fmt.Sprintf("'%s' 다운로드 중... %d%% (%s)", model, pct, p.Status))
+		} else {
+			terminal.UpdateStatus(fmt.Sprintf("'%s' %s", model, p.Status))
+		}
+	})
 }
 
 func newOllamaClient(runtime *app.Runtime) *ollama.Client {
