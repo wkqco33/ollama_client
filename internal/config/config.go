@@ -52,6 +52,7 @@ type Config struct {
 	MaxToolsInPrompt      int                        `json:"max_tools_in_prompt,omitempty"`
 	MemoryRecentLimit     int                        `json:"memory_recent_limit,omitempty"`
 	DisableRAG            bool                       `json:"disable_rag,omitempty"`
+	JSONSchemaEnabled     bool                       `json:"json_schema_enabled,omitempty"`
 	Presets               map[string]string          `json:"presets,omitempty"`
 	Path                  string                     `json:"-"`
 }
@@ -80,6 +81,7 @@ func Default() Config {
 		PromptTemplateDir:     "",
 		PromptProfile:         "default",
 		MCPServers:            map[string]MCPServerConfig{},
+		JSONSchemaEnabled:     false,
 		Presets:               map[string]string{},
 	}
 }

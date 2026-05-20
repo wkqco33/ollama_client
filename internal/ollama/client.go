@@ -32,6 +32,7 @@ type ChatRequest struct {
 	Messages []Message      `json:"messages"`
 	Stream   bool           `json:"stream"`
 	Think    *bool          `json:"think,omitempty"`
+	Format   any            `json:"format,omitempty"`
 	Options  map[string]any `json:"options,omitempty"`
 }
 

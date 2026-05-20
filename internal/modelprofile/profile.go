@@ -94,6 +94,7 @@ func applyGemma(cfg config.Config) config.Config {
 	if cfg.ToolMaxOutputBytes == 12000 {
 		cfg.ToolMaxOutputBytes = 10000
 	}
+	cfg.JSONSchemaEnabled = true
 	return cfg
 }
 
@@ -107,6 +108,7 @@ func applyQwen(cfg config.Config) config.Config {
 	if cfg.RequestTimeoutSeconds == 120 {
 		cfg.RequestTimeoutSeconds = 150
 	}
+	cfg.JSONSchemaEnabled = true
 	return cfg
 }
 
@@ -125,6 +127,7 @@ func applyLlama3(cfg config.Config) config.Config {
 	}
 	cfg.ToolAliases["readFile"] = "file_read"
 	cfg.ToolAliases["writeFile"] = "file_write"
+	cfg.JSONSchemaEnabled = true
 	return cfg
 }
 

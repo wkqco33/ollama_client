@@ -134,18 +134,6 @@ func (m *Manager) buildFixed(userPrompt string, specs []tools.Spec, evidence []r
 		b.WriteString(prompts.OrchestratorRules)
 		b.WriteString("\n\n")
 	}
-	if m.summary != "" {
-		b.WriteString("요약 메모리:\n")
-		b.WriteString(m.summary)
-		b.WriteString("\n\n")
-	}
-	if len(evidence) > 0 {
-		b.WriteString("RAG 근거:\n")
-		for i := range evidence {
-			writeMatch(&b, i+1, &evidence[i])
-		}
-		b.WriteString("\n")
-	}
 	if len(specs) > 0 {
 		if m.maxTools > 0 && len(specs) > m.maxTools {
 			specs = rankByRelevance(userPrompt, specs, m.maxTools)
@@ -164,6 +152,18 @@ func (m *Manager) buildFixed(userPrompt string, specs []tools.Spec, evidence []r
 			b.WriteString(" 예:")
 			b.WriteString(buildArgExample(spec.Name, spec.InputSchema))
 			b.WriteByte('\n')
+		}
+		b.WriteString("\n")
+	}
+	if m.summary != "" {
+		b.WriteString("요약 메모리:\n")
+		b.WriteString(m.summary)
+		b.WriteString("\n\n")
+	}
+	if len(evidence) > 0 {
+		b.WriteString("RAG 근거:\n")
+		for i := range evidence {
+			writeMatch(&b, i+1, &evidence[i])
 		}
 		b.WriteString("\n")
 	}

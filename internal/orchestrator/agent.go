@@ -264,9 +264,36 @@ func (a *Agent) RunDetailedWithHooks(ctx context.Context, userPrompt string, hoo
 	return RunResult{}, apperrors.New(apperrors.KindModel, "orchestrator.Run", "최대 단계 수를 초과했습니다", nil)
 }
 
+var agentActionSchema = map[string]any{
+	"type": "object",
+	"properties": map[string]any{
+		"type": map[string]any{
+			"type": "string",
+			"enum": []string{"tool", "final"},
+		},
+		"message": map[string]any{
+			"type": "string",
+		},
+		"tool": map[string]any{
+			"type": "string",
+		},
+		"arguments": map[string]any{
+			"type": "object",
+		},
+		"reason": map[string]any{
+			"type": "string",
+		},
+	},
+	"required": []string{"type"},
+}
+
 func (a *Agent) callModel(ctx context.Context, prompt string) (ollama.ChatResponse, error) {
 	var lastErr error
 	thinkOff := false
+	var format any
+	if a.Config.JSONSchemaEnabled {
+		format = agentActionSchema
+	}
 	for attempt := 1; attempt <= 2; attempt++ {
 		stepCtx, cancel := context.WithTimeout(ctx, a.Config.Timeout())
 		resp, err := a.Client.Chat(stepCtx, ollama.ChatRequest{
@@ -277,6 +304,7 @@ func (a *Agent) callModel(ctx context.Context, prompt string) (ollama.ChatRespon
 			},
 			Stream:  false,
 			Think:   &thinkOff,
+			Format:  format,
 			Options: a.Config.ModelOptions,
 		})
 		cancel()
