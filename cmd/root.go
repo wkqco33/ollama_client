@@ -76,6 +76,7 @@ func newRootCmd() *cobra.Command {
 	cmd.AddCommand(newSessionCmd())
 	cmd.AddCommand(newModelCmd())
 	cmd.AddCommand(newVersionCmd())
+	cmd.AddCommand(newCleanCmd())
 
 	return cmd
 }
