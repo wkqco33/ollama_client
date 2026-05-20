@@ -55,7 +55,7 @@ func newChatCmd() *cobra.Command {
 				initSysContent = systemPrompt
 				messages = append(messages, ollama.Message{Role: "system", Content: systemPrompt})
 			} else if len(sessionCtx.History) == 0 && strings.TrimSpace(prompts.ChatSystem) != "" {
-				initSysContent = strings.TrimSpace(prompts.ChatSystem)
+				initSysContent = prependAgentMD(runtime.AgentSystemPrompt, strings.TrimSpace(prompts.ChatSystem))
 				messages = append(messages, ollama.Message{Role: "system", Content: initSysContent})
 			}
 

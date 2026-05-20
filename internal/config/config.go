@@ -52,6 +52,7 @@ type Config struct {
 	MaxToolsInPrompt      int                        `json:"max_tools_in_prompt,omitempty"`
 	MemoryRecentLimit     int                        `json:"memory_recent_limit,omitempty"`
 	DisableRAG            bool                       `json:"disable_rag,omitempty"`
+	Presets               map[string]string          `json:"presets,omitempty"`
 	Path                  string                     `json:"-"`
 }
 
@@ -79,6 +80,7 @@ func Default() Config {
 		PromptTemplateDir:     "",
 		PromptProfile:         "default",
 		MCPServers:            map[string]MCPServerConfig{},
+		Presets:               map[string]string{},
 	}
 }
 
@@ -135,6 +137,10 @@ func DefaultPromptTemplateDir(configPath string) string {
 	return filepath.Join(filepath.Dir(configPath), "prompts")
 }
 
+func DefaultAgentMDPath(configPath string) string {
+	return filepath.Join(filepath.Dir(configPath), "AGENT.md")
+}
+
 func NormalizePolicy(policy string) string {
 	switch policy {
 	case "allow", "confirm", "deny":
@@ -165,6 +171,9 @@ func applyResolvedDefaults(cfg Config, resolvedPath string) Config {
 	}
 	if cfg.MCPServers == nil {
 		cfg.MCPServers = map[string]MCPServerConfig{}
+	}
+	if cfg.Presets == nil {
+		cfg.Presets = map[string]string{}
 	}
 	if cfg.RAGIndexPath == "" {
 		cfg.RAGIndexPath = DefaultRAGIndexPath(resolvedPath)

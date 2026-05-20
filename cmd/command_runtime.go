@@ -98,3 +98,12 @@ func ensureModelAvailable(ctx context.Context, client *ollama.Client, terminal *
 func newOllamaClient(runtime *app.Runtime) *ollama.Client {
 	return ollama.NewClient(runtime.Config.Host, runtime.Config.Timeout(), runtime.Logger)
 }
+
+// prependAgentMD는 AGENT.md 내용을 시스템 프롬프트 앞에 붙인다.
+// agentMD가 비어 있으면 sysPrompt를 그대로 반환한다.
+func prependAgentMD(agentMD, sysPrompt string) string {
+	if agentMD == "" {
+		return sysPrompt
+	}
+	return agentMD + "\n\n---\n\n" + sysPrompt
+}

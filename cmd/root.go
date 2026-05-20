@@ -3,6 +3,7 @@ package cmd
 import (
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -60,6 +61,14 @@ func newRootCmd() *cobra.Command {
 	cmd.PersistentFlags().BoolVar(&rootState.NoThink, "no-think", false, "thinking 모드 비활성화")
 
 	cmd.AddCommand(newChatCmd())
+	cmd.AddCommand(newPipeCmd())
+	cmd.AddCommand(newGenCmd())
+	cmd.AddCommand(newCommitCmd())
+	cmd.AddCommand(newExplainCmd())
+	cmd.AddCommand(newRewriteCmd())
+	cmd.AddCommand(newReviewCmd())
+	cmd.AddCommand(newBatchCmd())
+	cmd.AddCommand(newPresetCmd())
 	cmd.AddCommand(newConfigCmd())
 	cmd.AddCommand(newRunCmd())
 	cmd.AddCommand(newRAGCmd())
@@ -113,12 +122,16 @@ func initializeRuntime(cmd *cobra.Command) error {
 		return apperrors.New(apperrors.KindIO, "cmd.initializeRuntime", "현재 작업 디렉터리를 읽지 못했습니다", err)
 	}
 
+	agentMDData, _ := os.ReadFile(config.DefaultAgentMDPath(cfg.Path))
+	agentSystemPrompt := strings.TrimSpace(string(agentMDData))
+
 	runtime := &app.Runtime{
-		Config:    cfg,
-		Logger:    logger.With("trace_id", traceID),
-		TraceID:   traceID,
-		WorkDir:   workDir,
-		ShowTrace: rootState.ShowTrace,
+		Config:            cfg,
+		Logger:            logger.With("trace_id", traceID),
+		TraceID:           traceID,
+		WorkDir:           workDir,
+		ShowTrace:         rootState.ShowTrace,
+		AgentSystemPrompt: agentSystemPrompt,
 	}
 
 	runtime.Logger.Debug("runtime initialized",
@@ -128,6 +141,7 @@ func initializeRuntime(cmd *cobra.Command) error {
 		"model_profile", appliedProfile,
 		"debug", cfg.Debug,
 		"work_dir", workDir,
+		"agent_md", agentSystemPrompt != "",
 	)
 
 	cmd.SetContext(app.WithRuntime(cmd.Context(), runtime))

@@ -52,6 +52,7 @@ func newRunCmd() *cobra.Command {
 				return err
 			}
 			prompts := prompt.Load(runtime.Config)
+			prompts.OrchestratorSystem = prependAgentMD(runtime.AgentSystemPrompt, prompts.OrchestratorSystem)
 			mem := memory.NewManager(runtime.Config.ContextCharBudget, runtime.Config.MaxToolsInPrompt, runtime.Config.MemoryRecentLimit)
 
 			agent := &orchestrator.Agent{
