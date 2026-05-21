@@ -54,6 +54,7 @@ type Config struct {
 	DisableRAG            bool                       `json:"disable_rag,omitempty"`
 	JSONSchemaEnabled     bool                       `json:"json_schema_enabled,omitempty"`
 	Presets               map[string]string          `json:"presets,omitempty"`
+	RAGEmbeddingModel     string                     `json:"rag_embedding_model,omitempty"`
 	Path                  string                     `json:"-"`
 }
 
@@ -83,6 +84,7 @@ func Default() Config {
 		MCPServers:            map[string]MCPServerConfig{},
 		JSONSchemaEnabled:     false,
 		Presets:               map[string]string{},
+		RAGEmbeddingModel:     "nomic-embed-text",
 	}
 }
 
@@ -191,6 +193,9 @@ func applyResolvedDefaults(cfg Config, resolvedPath string) Config {
 	}
 	if cfg.ModelProfile == "" {
 		cfg.ModelProfile = "auto"
+	}
+	if cfg.RAGEmbeddingModel == "" {
+		cfg.RAGEmbeddingModel = "nomic-embed-text"
 	}
 	cfg.ShellPolicy = NormalizePolicy(cfg.ShellPolicy)
 	cfg.HTTPPolicy = NormalizePolicy(cfg.HTTPPolicy)

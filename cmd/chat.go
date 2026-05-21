@@ -25,6 +25,8 @@ func newChatCmd() *cobra.Command {
 	var systemPrompt string
 	var sessionID string
 	var forkSession bool
+	var format string
+	var schemaPath string
 
 	cmd := &cobra.Command{
 		Use:   "chat [prompt]",
@@ -41,6 +43,11 @@ func newChatCmd() *cobra.Command {
 				return err
 			}
 			prompts := prompt.Load(runtime.Config)
+
+			formatVal, err := parseFormatFlags(format, schemaPath)
+			if err != nil {
+				return err
+			}
 
 			messages := make([]ollama.Message, 0, len(sessionCtx.History)+2)
 			for _, msg := range sessionCtx.History {
@@ -65,7 +72,7 @@ func newChatCmd() *cobra.Command {
 				if err != nil {
 					return err
 				}
-				return runChatStep(cmd, client, sessionCtx.Terminal, sessionCtx.Store, sessionCtx.Record, &messages, userPrompt, runtime)
+				return runChatStep(cmd, client, sessionCtx.Terminal, sessionCtx.Store, sessionCtx.Record, &messages, userPrompt, runtime, formatVal)
 			}
 
 			// 인터랙티브 REPL 모드
@@ -129,7 +136,7 @@ func newChatCmd() *cobra.Command {
 					continue
 				}
 
-				if err := runChatStep(cmd, client, sessionCtx.Terminal, sessionCtx.Store, sessionCtx.Record, &messages, input, runtime); err != nil {
+				if err := runChatStep(cmd, client, sessionCtx.Terminal, sessionCtx.Store, sessionCtx.Record, &messages, input, runtime, formatVal); err != nil {
 					sessionCtx.Terminal.WriteErrorLine("에러: " + err.Error())
 				}
 			}
@@ -140,10 +147,12 @@ func newChatCmd() *cobra.Command {
 	cmd.Flags().StringVar(&systemPrompt, "system", "", "시스템 프롬프트")
 	cmd.Flags().StringVar(&sessionID, "session", "", "이어갈 세션 ID")
 	cmd.Flags().BoolVar(&forkSession, "fork-session", false, "기존 세션을 복제해 새 세션으로 실행")
+	cmd.Flags().StringVar(&format, "format", "", "응답 형식 지정 (예: json)")
+	cmd.Flags().StringVar(&schemaPath, "schema", "", "응답 형식을 강제할 JSON Schema 파일 경로")
 	return cmd
 }
 
-func runChatStep(cmd *cobra.Command, client *ollama.Client, terminal *ui.Terminal, store *session.Store, record *session.Record, messages *[]ollama.Message, userPrompt string, runtime *app.Runtime) error {
+func runChatStep(cmd *cobra.Command, client *ollama.Client, terminal *ui.Terminal, store *session.Store, record *session.Record, messages *[]ollama.Message, userPrompt string, runtime *app.Runtime, formatVal any) error {
 	appendMessage(store, record, "user", "", userPrompt, nil)
 	*messages = append(*messages, ollama.Message{
 		Role:    "user",
@@ -164,11 +173,14 @@ func runChatStep(cmd *cobra.Command, client *ollama.Client, terminal *ui.Termina
 	var truncated bool
 	startTime := time.Now()
 
+	trimmedMessages := prompt.TrimHistory(*messages, runtime.Config.ContextCharBudget)
+
 	err := client.ChatStream(ctx, ollama.ChatRequest{
 		Model:    runtime.Config.Model,
-		Messages: *messages,
+		Messages: trimmedMessages,
 		Stream:   true,
 		Think:    runtime.Config.Think,
+		Format:   formatVal,
 	}, func(chunk ollama.ChatStreamResponse) error {
 		if chunk.Message.Thinking != "" {
 			if !thinkingStarted {

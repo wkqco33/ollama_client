@@ -26,6 +26,8 @@ func newRunCmd() *cobra.Command {
 	var sessionID string
 	var forkSession bool
 	var dryRun bool
+	var format string
+	var schemaPath string
 	cmd := &cobra.Command{
 		Use:   "run [prompt]",
 		Short: "도구/RAG/MCP를 포함한 에이전트 실행",
@@ -55,6 +57,11 @@ func newRunCmd() *cobra.Command {
 			prompts.OrchestratorSystem = prependAgentMD(runtime.AgentSystemPrompt, prompts.OrchestratorSystem)
 			mem := memory.NewManager(runtime.Config.ContextCharBudget, runtime.Config.MaxToolsInPrompt, runtime.Config.MemoryRecentLimit)
 
+			formatVal, err := parseFormatFlags(format, schemaPath)
+			if err != nil {
+				return err
+			}
+
 			agent := &orchestrator.Agent{
 				Client:   client,
 				Registry: registry,
@@ -65,6 +72,7 @@ func newRunCmd() *cobra.Command {
 				WorkDir:  runtime.WorkDir,
 				TraceID:  runtime.TraceID,
 				Prompts:  prompts,
+				Format:   formatVal,
 			}
 
 			for _, msg := range sessionCtx.History {
@@ -150,6 +158,8 @@ func newRunCmd() *cobra.Command {
 	cmd.Flags().StringVar(&sessionID, "session", "", "이어갈 세션 ID")
 	cmd.Flags().BoolVar(&forkSession, "fork-session", false, "기존 세션을 복제해 새 세션으로 실행")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "도구를 실행하지 않고 계획만 출력합니다")
+	cmd.Flags().StringVar(&format, "format", "", "최종 응답 형식 지정 (예: json)")
+	cmd.Flags().StringVar(&schemaPath, "schema", "", "최종 응답 형식을 강제할 JSON Schema 파일 경로")
 	return cmd
 }
 

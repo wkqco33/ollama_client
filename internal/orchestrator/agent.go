@@ -30,6 +30,7 @@ type Agent struct {
 	WorkDir   string
 	TraceID   string
 	Prompts   prompt.Set
+	Format    any
 	toolCache map[string]tools.Result
 }
 
@@ -94,7 +95,7 @@ func (a *Agent) RunDetailedWithHooks(ctx context.Context, userPrompt string, hoo
 	var evidence []rag.Match
 	if !a.Config.DisableRAG {
 		a.notifyStatus(hooks, "RAG 근거 검색 중")
-		evidence = a.RAG.Search(userPrompt, 3)
+		evidence = a.RAG.Search(ctx, a.Client, a.Config.RAGEmbeddingModel, userPrompt, 3)
 	}
 	traces := make([]Trace, 0, a.Config.MaxSteps*2)
 	var usage UsageMetrics
@@ -481,6 +482,7 @@ func (a *Agent) streamFinalAnswerWithUsage(ctx context.Context, userPrompt, draf
 		},
 		Stream: true,
 		Think:  think,
+		Format: a.Format,
 	}, func(chunk ollama.ChatStreamResponse) error {
 		if chunk.Message.Thinking != "" && onThinking != nil {
 			return onThinking(chunk.Message.Thinking)

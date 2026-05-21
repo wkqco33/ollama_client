@@ -95,6 +95,44 @@ func ensureModelAvailable(ctx context.Context, client *ollama.Client, terminal *
 	})
 }
 
+func ensureEmbeddingModelAvailable(ctx context.Context, client *ollama.Client, terminal *ui.Terminal, model string) error {
+	models, err := client.ListModels(ctx)
+	if err != nil {
+		return apperrors.New(apperrors.KindModel, "ensureEmbeddingModelAvailable", "Ollama 서버 목록 조회 실패. Ollama가 구동 중인지 확인하세요", err)
+	}
+
+	target := model
+	if !strings.Contains(target, ":") {
+		target += ":latest"
+	}
+	for _, m := range models {
+		if m.Name == target || m.Name == model {
+			return nil
+		}
+	}
+
+	ok, err := terminal.Confirm(fmt.Sprintf("임베딩 모델 '%s'이 로컬에 없습니다. 다운로드하시겠습니까?", model))
+	if err != nil {
+		return err
+	}
+	if !ok {
+		msg := fmt.Sprintf("임베딩 모델 '%s'이 누락되어 RAG 인덱싱을 수행할 수 없습니다.\n수동 다운로드 명령: ollama pull %s", model, model)
+		return apperrors.New(apperrors.KindConfig, "ensureEmbeddingModelAvailable", msg, nil)
+	}
+
+	terminal.StartStatus(fmt.Sprintf("임베딩 모델 '%s' 다운로드 중...", model))
+	defer terminal.StopStatus()
+
+	return client.PullModel(ctx, model, func(p ollama.PullProgress) {
+		if p.Total > 0 {
+			pct := p.Completed * 100 / p.Total
+			terminal.UpdateStatus(fmt.Sprintf("'%s' 다운로드 중... %d%% (%s)", model, pct, p.Status))
+		} else {
+			terminal.UpdateStatus(fmt.Sprintf("'%s' %s", model, p.Status))
+		}
+	})
+}
+
 func newOllamaClient(runtime *app.Runtime) *ollama.Client {
 	return ollama.NewClient(runtime.Config.Host, runtime.Config.Timeout(), runtime.Logger)
 }

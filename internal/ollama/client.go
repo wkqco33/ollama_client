@@ -5,9 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -88,6 +90,21 @@ func NewClient(baseURL string, timeout time.Duration, logger *slog.Logger) *Clie
 }
 
 func (c *Client) ChatStream(ctx context.Context, req ChatRequest, onChunk func(ChatStreamResponse) error) error {
+	// 강제 Gemini 우회 규칙 체크
+	if c.shouldForceGemini(req) {
+		c.logger.Info("강제 Gemini 우회 규칙 감지. Gemini API로 즉시 요청을 보냅니다.")
+		geminiRes, geminiErr := CallGeminiAPI(ctx, "", req.Messages)
+		if geminiErr == nil {
+			chunk := ChatStreamResponse{
+				Message: Message{Role: "assistant", Content: geminiRes},
+				Done:    true,
+			}
+			return onChunk(chunk)
+		}
+		c.logger.Error("강제 Gemini API 호출 실패", "error", geminiErr)
+		return geminiErr
+	}
+
 	payload, err := json.Marshal(req)
 	if err != nil {
 		return apperrors.New(apperrors.KindInternal, "ollama.ChatStream", "요청 본문을 직렬화하지 못했습니다", err)
@@ -107,15 +124,35 @@ func (c *Client) ChatStream(ctx context.Context, req ChatRequest, onChunk func(C
 	)
 
 	resp, err := c.httpClient.Do(httpReq)
-	if err != nil {
-		return apperrors.New(apperrors.KindModel, "ollama.ChatStream", "Ollama 서버 호출에 실패했습니다", err)
+	if err != nil || (resp != nil && resp.StatusCode != http.StatusOK) {
+		var localErr error
+		if err != nil {
+			localErr = err
+		} else {
+			body, _ := io.ReadAll(io.LimitReader(resp.Body, 16*1024))
+			resp.Body.Close()
+			localErr = fmt.Errorf("Ollama 서버가 오류를 반환했습니다: %s", strings.TrimSpace(string(body)))
+		}
+
+		if os.Getenv("GEMINI_API_KEY") != "" {
+			c.logger.Warn("로컬 Ollama 호출 실패. Gemini API로 자동 폴백합니다...", "error", localErr)
+			geminiRes, geminiErr := CallGeminiAPI(ctx, "", req.Messages)
+			if geminiErr == nil {
+				chunk := ChatStreamResponse{
+					Message: Message{Role: "assistant", Content: geminiRes},
+					Done:    true,
+				}
+				return onChunk(chunk)
+			}
+			c.logger.Error("Gemini 폴백 호출 실패", "error", geminiErr)
+		}
+
+		if err != nil {
+			return apperrors.New(apperrors.KindModel, "ollama.ChatStream", "Ollama 서버 호출에 실패했습니다", err)
+		}
+		return apperrors.New(apperrors.KindModel, "ollama.ChatStream", localErr.Error(), nil)
 	}
 	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 16*1024))
-		return apperrors.New(apperrors.KindModel, "ollama.ChatStream", "Ollama 서버가 오류를 반환했습니다: "+strings.TrimSpace(string(body)), nil)
-	}
 
 	decoder := json.NewDecoder(resp.Body)
 	var chunks int
@@ -216,7 +253,22 @@ func (c *Client) PullModel(ctx context.Context, name string, onProgress func(Pul
 	return nil
 }
 
+
+
 func (c *Client) Chat(ctx context.Context, req ChatRequest) (ChatResponse, error) {
+	// 강제 Gemini 우회 규칙 체크
+	if c.shouldForceGemini(req) {
+		c.logger.Info("강제 Gemini 우회 규칙 감지. Gemini API로 즉시 요청을 보냅니다.")
+		geminiRes, geminiErr := CallGeminiAPI(ctx, "", req.Messages)
+		if geminiErr == nil {
+			return ChatResponse{
+				Message: Message{Role: "assistant", Content: geminiRes},
+			}, nil
+		}
+		c.logger.Error("강제 Gemini API 호출 실패", "error", geminiErr)
+		return ChatResponse{}, geminiErr
+	}
+
 	payload, err := json.Marshal(req)
 	if err != nil {
 		return ChatResponse{}, apperrors.New(apperrors.KindInternal, "ollama.Chat", "요청 본문을 직렬화하지 못했습니다", err)
@@ -237,15 +289,33 @@ func (c *Client) Chat(ctx context.Context, req ChatRequest) (ChatResponse, error
 	)
 
 	resp, err := c.httpClient.Do(httpReq)
-	if err != nil {
-		return ChatResponse{}, apperrors.New(apperrors.KindModel, "ollama.Chat", "Ollama 서버 호출에 실패했습니다", err)
+	if err != nil || (resp != nil && resp.StatusCode != http.StatusOK) {
+		var localErr error
+		if err != nil {
+			localErr = err
+		} else {
+			body, _ := io.ReadAll(io.LimitReader(resp.Body, 16*1024))
+			resp.Body.Close()
+			localErr = fmt.Errorf("Ollama 서버가 오류를 반환했습니다: %s", strings.TrimSpace(string(body)))
+		}
+
+		if os.Getenv("GEMINI_API_KEY") != "" {
+			c.logger.Warn("로컬 Ollama 호출 실패. Gemini API로 자동 폴백합니다...", "error", localErr)
+			geminiRes, geminiErr := CallGeminiAPI(ctx, "", req.Messages)
+			if geminiErr == nil {
+				return ChatResponse{
+					Message: Message{Role: "assistant", Content: geminiRes},
+				}, nil
+			}
+			c.logger.Error("Gemini 폴백 호출 실패", "error", geminiErr)
+		}
+
+		if err != nil {
+			return ChatResponse{}, apperrors.New(apperrors.KindModel, "ollama.Chat", "Ollama 서버 호출에 실패했습니다", err)
+		}
+		return ChatResponse{}, apperrors.New(apperrors.KindModel, "ollama.Chat", localErr.Error(), nil)
 	}
 	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 16*1024))
-		return ChatResponse{}, apperrors.New(apperrors.KindModel, "ollama.Chat", "Ollama 서버가 오류를 반환했습니다: "+strings.TrimSpace(string(body)), nil)
-	}
 
 	var result ChatResponse
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
@@ -256,4 +326,63 @@ func (c *Client) Chat(ctx context.Context, req ChatRequest) (ChatResponse, error
 	}
 
 	return result, nil
+}
+
+func (c *Client) shouldForceGemini(req ChatRequest) bool {
+	if os.Getenv("GEMINI_API_KEY") == "" {
+		return false
+	}
+	if req.Model == "gemini" || req.Model == "cloud" {
+		return true
+	}
+	if len(req.Messages) > 0 {
+		lastMsg := req.Messages[len(req.Messages)-1]
+		if lastMsg.Role == "user" {
+			content := strings.ToLower(lastMsg.Content)
+			if strings.Contains(content, "[gemini]") || strings.Contains(content, "[cloud]") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (c *Client) GetEmbeddings(ctx context.Context, model string, prompt string) ([]float32, error) {
+	reqBody, err := json.Marshal(map[string]any{
+		"model":  model,
+		"prompt": prompt,
+	})
+	if err != nil {
+		return nil, apperrors.New(apperrors.KindInternal, "ollama.GetEmbeddings", "요청 본문을 직렬화하지 못했습니다", err)
+	}
+
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/api/embeddings", bytes.NewReader(reqBody))
+	if err != nil {
+		return nil, apperrors.New(apperrors.KindInternal, "ollama.GetEmbeddings", "HTTP 요청을 생성하지 못했습니다", err)
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+
+	resp, err := c.httpClient.Do(httpReq)
+	if err != nil {
+		return nil, apperrors.New(apperrors.KindModel, "ollama.GetEmbeddings", "Ollama 서버 호출에 실패했습니다", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 16*1024))
+		return nil, apperrors.New(apperrors.KindModel, "ollama.GetEmbeddings", "Ollama 서버가 오류를 반환했습니다: "+strings.TrimSpace(string(body)), nil)
+	}
+
+	var result struct {
+		Embedding []float32 `json:"embedding"`
+		Error     string    `json:"error,omitempty"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		return nil, apperrors.New(apperrors.KindModel, "ollama.GetEmbeddings", "임베딩 응답을 해석하지 못했습니다", err)
+	}
+	if result.Error != "" {
+		return nil, apperrors.New(apperrors.KindModel, "ollama.GetEmbeddings", result.Error, nil)
+	}
+
+	return result.Embedding, nil
 }

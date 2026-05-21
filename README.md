@@ -15,10 +15,12 @@ Ollama로 서비스하는 sLLM을 로컬에서 다루기 위한 Go 기반 CLI �
 - **일괄 처리** — 여러 프롬프트를 파일로 순서대로 실행
 - **프리셋** — 자주 쓰는 시스템 프롬프트를 이름으로 저장/재사용
 - **에이전트** — 파일/검색/셸/HTTP 도구와 RAG를 활용한 멀티스텝 실행
-- **RAG** — 로컬 디렉터리 인덱싱, 벡터 없는 키워드 검색, 질의 응답
+- **하이브리드 RAG** — 로컬 디렉터리 인덱싱, 키워드 + 코사인 유사도 벡터 하이브리드 검색, 질의 응답 및 자동 모델 다운로드
+- **동적 트리머 (Trimmer)** — 대화 버젯 초과 시 중요 앞뒤 맥락만 유지하고 중간을 절삭하는 컨텍스트 최적화
+- **하이브리드 라우팅** — 로컬 Ollama 실패 시 혹은 특정 규칙(`[gemini]` 본문 키워드 등) 감지 시 클라우드 Gemini API로 자동 폴백
 - **세션** — 대화 영속 저장, 분기, 재생
 - **MCP** — MCP 서버 도구 통합 (stdio / SSE)
-- **모델 프로파일** — 모델별 자동 설정 최적화
+- **모델 관리 및 벤치마크** — 로컬 모델 목록 조회, TTFT & TPS 벤치마크 성능 프로파일러 기능 제공
 - **설정 관리** — JSON 설정 파일 조회 및 업데이트
 
 ## 설치
@@ -68,6 +70,13 @@ echo "질문" | ollama-client chat                    # stdin 입력
 ollama-client chat --session <id> "이어서 질문"     # 세션 이어하기
 ollama-client chat --system "역할 지정" "질문"      # 시스템 프롬프트 오버라이드
 ```
+
+옵션:
+
+| 플래그 | 설명 |
+|--------|------|
+| `--format json` | 응답을 JSON 형식으로 반환하도록 모델에 지시 |
+| `--schema <path>` | 지정한 JSON Schema 파일 경로 규격으로 출력을 완벽히 강제화 |
 
 REPL에서 사용 가능한 슬래시 명령어:
 
@@ -265,7 +274,8 @@ ollama-client rag index .          # 현재 디렉터리
 ollama-client rag index ./src      # 특정 경로
 ```
 
-증분 업데이트 방식으로 변경된 파일만 재인덱싱한다.
+기본 설정된 임베딩 모델(기본값: `nomic-embed-text`)을 사용하여 의미 벡터를 추출하며, 증분 업데이트 방식으로 변경된 파일만 재인덱싱합니다.
+인덱싱 시작 시 로컬 환경에 해당 임베딩 모델이 없는 경우, 터미널에서 다운로드 의사를 확인하거나 수동 설치(`ollama pull nomic-embed-text`) 방법을 안내합니다.
 
 #### 키워드 검색
 
@@ -327,10 +337,11 @@ ollama-client mcp health --server docs # 연결 상태 확인
 
 ---
 
-### `model` — 모델 관리
+### `model` — 모델 관리 및 벤치마크
 
 ```bash
-ollama-client model list   # 로컬에 설치된 모델 목록
+ollama-client model list        # 로컬에 설치된 모델 목록
+ollama-client model benchmark   # 로컬 하드웨어에서 모델의 TTFT 및 TPS 속도 성능 측정
 ```
 
 ---
@@ -354,6 +365,7 @@ ollama-client model list   # 로컬에 설치된 모델 목록
   "http_policy": "allow",
   "mcp_policy": "allow",
   "rag_index_path": "~/.config/ollama-client/rag-index.json",
+  "rag_embedding_model": "nomic-embed-text",
   "session_dir": "~/.config/ollama-client/sessions",
   "prompt_template_dir": "~/.config/ollama-client/prompts",
   "prompt_profile": "default",
@@ -439,3 +451,15 @@ default.orchestrator_rules.txt
 - `--show-trace` / `--show-thinking` — chain-of-thought 대신 호스트 요약 trace를 stderr에 출력한다.
 - `--think` / `--no-think` — 모델의 thinking 모드를 강제 켜거나 끈다.
 - `--debug` — stderr에 trace id, 요청 크기, 도구 실행 시간 등 상세 로그를 출력한다.
+
+---
+
+## 로컬-클라우드 하이브리드 라우팅 & 컨텍스트 최적화
+
+### 1. 하이브리드 라우팅 (Gemini API 연동)
+환경변수 `GEMINI_API_KEY`가 감지되면, 로컬 Ollama 모델 호출이 불가능한 상태(네트워크 오류, 하드웨어 OOM 등)일 때 클라우드 Gemini API(`gemini-1.5-flash`)로 자동 우회(Fallback) 처리하여 연속성을 지킵니다.
+또한, 프롬프트 끝에 `[gemini]`나 `[cloud]`라는 키워드를 포함시키거나, `--model gemini` 또는 `--model cloud`를 주입하면 로컬 단계를 건너뛰고 Gemini API를 즉시 사용합니다.
+
+### 2. 컨텍스트 압축 및 동적 트리밍 (Context Trimmer)
+로컬 sLLM의 적은 컨텍스트 윈도우 한계를 완화하기 위해 작동합니다. 
+설정된 `context_char_budget` 캐릭터 제한을 넘으면, 긴 대화 로그나 도구 실행 결과(수십 KB의 소스 코드 조회 등)의 중요 앞뒤 맥락 정보(처음 정보 및 마지막 에러 라인) 위주로 본문 중간을 `... [중략: X자 축소됨] ...` 형태로 자동 절삭합니다. 이를 통해 맥락의 단절 없이 안정적인 오케스트레이션 루프를 유지합니다.

@@ -41,14 +41,22 @@ func newRAGIndexCmd() *cobra.Command {
 				root = args[0]
 			}
 
+			client := newOllamaClient(runtime)
+			terminal := ui.NewTerminal(cmd.OutOrStdout(), cmd.ErrOrStderr(), !runtime.Config.Debug)
+
+			// 임베딩 모델 존재 확인 및 설치
+			if err := ensureEmbeddingModelAvailable(cmd.Context(), client, terminal, runtime.Config.RAGEmbeddingModel); err != nil {
+				return err
+			}
+
 			// 기존 인덱스 로드 시도
 			idx, err := rag.Load(runtime.Config.RAGIndexPath)
 			if err != nil {
 				// 로드 실패 시 새로 생성
-				idx, err = rag.Build(root)
+				idx, err = rag.Build(cmd.Context(), client, runtime.Config.RAGEmbeddingModel, root)
 			} else {
 				// 로드 성공 시 증분 업데이트
-				idx, err = rag.Update(idx, root)
+				idx, err = rag.Update(cmd.Context(), client, runtime.Config.RAGEmbeddingModel, idx, root)
 			}
 
 			if err != nil {
@@ -77,7 +85,9 @@ func newRAGSearchCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			results := idx.Search(strings.Join(args, " "), 5)
+
+			client := newOllamaClient(runtime)
+			results := idx.Search(cmd.Context(), client, runtime.Config.RAGEmbeddingModel, strings.Join(args, " "), 5)
 			payload, err := json.MarshalIndent(results, "", "  ")
 			if err != nil {
 				return err
@@ -109,6 +119,12 @@ func newRAGQueryCmd() *cobra.Command {
 
 			terminal := ui.NewTerminal(cmd.OutOrStdout(), cmd.ErrOrStderr(), !runtime.Config.Debug)
 			question := strings.Join(args, " ")
+			client := newOllamaClient(runtime)
+
+			// 임베딩 모델 존재 확인 및 설치
+			if err := ensureEmbeddingModelAvailable(cmd.Context(), client, terminal, runtime.Config.RAGEmbeddingModel); err != nil {
+				return err
+			}
 
 			idx, err := rag.Load(runtime.Config.RAGIndexPath)
 			if err != nil {
@@ -117,7 +133,7 @@ func newRAGQueryCmd() *cobra.Command {
 						"RAG 인덱스를 찾지 못했습니다. --auto-index 플래그로 자동 인덱싱하거나 먼저 'rag index'를 실행하세요", err)
 				}
 				terminal.StartStatus(fmt.Sprintf("'%s' 인덱싱 중...", runtime.WorkDir))
-				idx, err = rag.Build(runtime.WorkDir)
+				idx, err = rag.Build(cmd.Context(), client, runtime.Config.RAGEmbeddingModel, runtime.WorkDir)
 				terminal.StopStatus()
 				if err != nil {
 					return err
@@ -128,7 +144,7 @@ func newRAGQueryCmd() *cobra.Command {
 				terminal.WriteErrorLine(fmt.Sprintf("인덱싱 완료: %d chunks", len(idx.Chunks)))
 			}
 
-			matches := idx.Search(question, topN)
+			matches := idx.Search(cmd.Context(), client, runtime.Config.RAGEmbeddingModel, question, topN)
 			if len(matches) == 0 {
 				terminal.WriteErrorLine("관련 문서를 찾지 못했습니다.")
 				return nil
@@ -143,8 +159,6 @@ func newRAGQueryCmd() *cobra.Command {
 			const ragQueryBase = "You are a helpful assistant. Answer questions about the codebase using the provided context. Be concise and specific. Reference file paths and line numbers when relevant."
 			ragQuerySystem := prependAgentMD(runtime.AgentSystemPrompt, ragQueryBase)
 			userMsg := fmt.Sprintf("%s\n\n%s", question, ctxBuilder.String())
-
-			client := newOllamaClient(runtime)
 
 			ctx, cancel := context.WithTimeout(cmd.Context(), runtime.Config.Timeout())
 			defer cancel()

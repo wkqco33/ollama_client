@@ -24,6 +24,8 @@ func newPipeCmd() *cobra.Command {
 	var systemPrompt string
 	var preset string
 	var filePath string
+	var format string
+	var schemaPath string
 
 	cmd := &cobra.Command{
 		Use:   "pipe <instruction>",
@@ -45,6 +47,11 @@ func newPipeCmd() *cobra.Command {
 			if filePath == "" && !isPiped(cmd.InOrStdin()) {
 				return apperrors.New(apperrors.KindUsage, "cmd.pipe",
 					"stdin에 데이터가 없습니다. 파이프로 텍스트를 전달하거나 --file 플래그로 파일을 지정하세요", nil)
+			}
+
+			formatVal, err := parseFormatFlags(format, schemaPath)
+			if err != nil {
+				return err
 			}
 
 			instruction := strings.TrimSpace(strings.Join(args, " "))
@@ -137,6 +144,7 @@ func newPipeCmd() *cobra.Command {
 				},
 				Stream: true,
 				Think:  runtime.Config.Think,
+				Format: formatVal,
 			}, func(chunk ollama.ChatStreamResponse) error {
 				if chunk.Message.Content != "" {
 					if !wroteOutput {
@@ -179,5 +187,7 @@ func newPipeCmd() *cobra.Command {
 	cmd.Flags().StringVar(&systemPrompt, "system", "", "시스템 프롬프트 오버라이드")
 	cmd.Flags().StringVar(&preset, "preset", "", "저장된 프리셋 이름을 시스템 프롬프트로 사용")
 	cmd.Flags().StringVar(&filePath, "file", "", "처리할 파일 경로 (PDF, 이미지, 텍스트)")
+	cmd.Flags().StringVar(&format, "format", "", "응답 형식 지정 (예: json)")
+	cmd.Flags().StringVar(&schemaPath, "schema", "", "응답 형식을 강제할 JSON Schema 파일 경로")
 	return cmd
 }

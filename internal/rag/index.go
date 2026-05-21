@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -19,12 +20,17 @@ import (
 
 const defaultSearchCandidateLimit = 24
 
+type Embedder interface {
+	GetEmbeddings(ctx context.Context, model string, prompt string) ([]float32, error)
+}
+
 type Chunk struct {
-	Path      string `json:"path"`
-	StartLine int    `json:"start_line"`
-	EndLine   int    `json:"end_line"`
-	Kind      string `json:"kind,omitempty"`
-	Content   string `json:"content"`
+	Path      string    `json:"path"`
+	StartLine int       `json:"start_line"`
+	EndLine   int       `json:"end_line"`
+	Kind      string    `json:"kind,omitempty"`
+	Content   string    `json:"content"`
+	Embedding []float32 `json:"embedding,omitempty"`
 }
 
 type FileMetadata struct {
@@ -39,19 +45,20 @@ type Index struct {
 }
 
 type Match struct {
-	Path      string
-	StartLine int
-	EndLine   int
-	Kind      string
-	Content   string
-	Score     int
+	Path           string
+	StartLine      int
+	EndLine        int
+	Kind           string
+	Content        string
+	Score          int
+	EmbeddingScore float32
 }
 
-func Build(root string) (Index, error) {
-	return Update(Index{Metadata: make(map[string]FileMetadata)}, root)
+func Build(ctx context.Context, embedder Embedder, model string, root string) (Index, error) {
+	return Update(ctx, embedder, model, Index{Metadata: make(map[string]FileMetadata)}, root)
 }
 
-func Update(idx Index, root string) (Index, error) {
+func Update(ctx context.Context, embedder Embedder, model string, idx Index, root string) (Index, error) {
 	if idx.Metadata == nil {
 		idx.Metadata = make(map[string]FileMetadata)
 	}
@@ -68,7 +75,7 @@ func Update(idx Index, root string) (Index, error) {
 	}
 
 	tasks := make(chan task, 128)
-	g, ctx := errgroup.WithContext(context.Background())
+	g, ctx := errgroup.WithContext(ctx)
 
 	var mu sync.Mutex
 	newChunks := make([]Chunk, 0, len(idx.Chunks))
@@ -76,6 +83,9 @@ func Update(idx Index, root string) (Index, error) {
 
 	// 워커 풀 시작
 	numWorkers := runtime.NumCPU()
+	if numWorkers > 4 {
+		numWorkers = 4
+	}
 	for i := 0; i < numWorkers; i++ {
 		g.Go(func() error {
 			for t := range tasks {
@@ -115,12 +125,20 @@ func Update(idx Index, root string) (Index, error) {
 						if content == "" {
 							continue
 						}
+
+						// 로컬 sLLM 임베딩 생성
+						embedding, err := embedder.GetEmbeddings(ctx, model, content)
+						if err != nil {
+							return apperrors.New(apperrors.KindModel, "rag.Update", "임베딩 생성에 실패했습니다 (모델을 로드할 수 없거나 존재하지 않습니다)", err)
+						}
+
 						fileChunks = append(fileChunks, Chunk{
 							Path:      t.rel,
 							StartLine: i + 1,
 							EndLine:   end,
 							Kind:      kindForPath(t.path),
 							Content:   content,
+							Embedding: embedding,
 						})
 					}
 				}
@@ -208,10 +226,18 @@ func (idx Index) Save(path string) error {
 	return nil
 }
 
-func (idx Index) Search(query string, limit int) []Match {
+func (idx Index) Search(ctx context.Context, embedder Embedder, model string, query string, limit int) []Match {
 	search := newSearchQuery(query)
 	if len(search.tokens) == 0 || limit <= 0 {
 		return nil
+	}
+
+	var queryEmbedding []float32
+	if embedder != nil && model != "" {
+		// 임베딩 쿼리 시도 (로컬에 모델이 없거나 에러가 나면 키워드 단독 검색으로 조용히 폴백)
+		if emb, err := embedder.GetEmbeddings(ctx, model, query); err == nil {
+			queryEmbedding = emb
+		}
 	}
 
 	candidateLimit := limit
@@ -221,11 +247,25 @@ func (idx Index) Search(query string, limit int) []Match {
 	scored := make([]scoredChunk, 0, minInt(len(idx.Chunks), candidateLimit))
 	for i := range idx.Chunks {
 		chunk := idx.Chunks[i]
-		score := scoreChunk(chunk, search)
-		if score == 0 {
+		kwScore := float32(scoreChunk(chunk, search))
+
+		var simScore float32
+		if len(queryEmbedding) > 0 && len(chunk.Embedding) > 0 {
+			simScore = cosineSimilarity(queryEmbedding, chunk.Embedding)
+		}
+
+		// 하이브리드 점수 = 키워드 점수 + 코사인 유사도 * 20.0
+		// 키워드 점수가 없어도 코사인 유사도가 0.35 이상으로 의미적 연관성이 깊으면 검색 결과에 반영
+		finalScore := kwScore + simScore*20.0
+		if kwScore == 0 && simScore < 0.35 {
 			continue
 		}
-		scored = append(scored, scoredChunk{chunk: chunk, score: score})
+
+		scored = append(scored, scoredChunk{
+			chunk:          chunk,
+			score:          finalScore,
+			embeddingScore: simScore,
+		})
 	}
 
 	sort.Slice(scored, func(i, j int) bool {
@@ -243,15 +283,32 @@ func (idx Index) Search(query string, limit int) []Match {
 		chunk := scored[i].chunk
 		content, start, end := compressEvidence(chunk, search)
 		matches = append(matches, Match{
-			Path:      chunk.Path,
-			StartLine: start,
-			EndLine:   end,
-			Kind:      chunk.Kind,
-			Content:   content,
-			Score:     scored[i].score,
+			Path:           chunk.Path,
+			StartLine:      start,
+			EndLine:        end,
+			Kind:           chunk.Kind,
+			Content:        content,
+			Score:          int(scored[i].score),
+			EmbeddingScore: scored[i].embeddingScore,
 		})
 	}
 	return matches
+}
+
+func cosineSimilarity(a, b []float32) float32 {
+	if len(a) != len(b) || len(a) == 0 {
+		return 0
+	}
+	var dotProduct, normA, normB float32
+	for i := 0; i < len(a); i++ {
+		dotProduct += a[i] * b[i]
+		normA += a[i] * a[i]
+		normB += b[i] * b[i]
+	}
+	if normA == 0 || normB == 0 {
+		return 0
+	}
+	return dotProduct / (float32(math.Sqrt(float64(normA))) * float32(math.Sqrt(float64(normB))))
 }
 
 type searchQuery struct {
@@ -260,8 +317,9 @@ type searchQuery struct {
 }
 
 type scoredChunk struct {
-	chunk Chunk
-	score int
+	chunk          Chunk
+	score          float32
+	embeddingScore float32
 }
 
 func newSearchQuery(query string) searchQuery {

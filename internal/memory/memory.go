@@ -39,7 +39,7 @@ func (m *Manager) Add(role, name, content string) {
 	m.entries = append(m.entries, Entry{
 		Role:    role,
 		Name:    name,
-		Content: strings.TrimSpace(content),
+		Content: prompt.MinimizeText(content),
 	})
 	m.compact()
 }
@@ -51,7 +51,7 @@ func (m *Manager) Import(role, name, content string) {
 	m.entries = append(m.entries, Entry{
 		Role:    role,
 		Name:    name,
-		Content: strings.TrimSpace(content),
+		Content: prompt.MinimizeText(content),
 	})
 	m.compact()
 }
@@ -178,13 +178,28 @@ func (m *Manager) fitEntries(remaining int) []Entry {
 	}
 	result := make([]Entry, 0, len(m.entries))
 	for i := len(m.entries) - 1; i >= 0; i-- {
-		e := &m.entries[i]
+		e := m.entries[i]
+
+		// 너무 긴 대화나 도구 결과는 예산 확보를 위해 중간 절삭 적용
+		if len(e.Content) > 1500 {
+			e.Content = prompt.LimitTextMiddleTruncate(e.Content, 1000)
+		}
+
 		size := len(e.Role) + len(e.Name) + len(e.Content) + 10
 		if remaining-size < 0 {
+			// 남은 예산이 최소 수준 이상이면 더 압축하여 넣기 시도
+			if remaining > 300 {
+				e.Content = prompt.LimitTextMiddleTruncate(e.Content, remaining-50)
+				size = len(e.Role) + len(e.Name) + len(e.Content) + 10
+				if remaining-size >= 0 {
+					remaining -= size
+					result = append(result, e)
+				}
+			}
 			break
 		}
 		remaining -= size
-		result = append(result, *e)
+		result = append(result, e)
 	}
 	// 역순 복원 (오래된 것 먼저)
 	for i, j := 0, len(result)-1; i < j; i, j = i+1, j-1 {
