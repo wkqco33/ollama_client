@@ -25,11 +25,11 @@ RUN apk --no-cache add ca-certificates tzdata
 WORKDIR /app
 
 # Copy the built executable
-COPY --from=builder /app/build/ollama-client /usr/local/bin/ollama-client
+COPY --from=builder /app/build/ollac /usr/local/bin/ollac
 
 # Create a non-root user for security
 RUN adduser -D -g '' ollama_user && chown -R ollama_user:ollama_user /app
 USER ollama_user
 
 # Set entrypoint
-ENTRYPOINT ["ollama-client"]
+ENTRYPOINT ["ollac"]

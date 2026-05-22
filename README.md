@@ -1,4 +1,4 @@
-# ollama-client
+# ollac
 
 Ollama로 서비스하는 sLLM을 로컬에서 다루기 위한 Go 기반 CLI 클라이언트.  
 긴 컨텍스트 누적보다 **짧은 컨텍스트, 구조화된 도구 호출, 호스트 주도 제어**를 우선하는 방향으로 설계했다.
@@ -33,28 +33,28 @@ make install PREFIX="$HOME/.local"   # 경로 지정
 바이너리를 직접 빌드하려면:
 
 ```bash
-make build   # ./build/ollama-client
+make build   # ./build/ollac
 ```
 
 ## 빠른 시작
 
 ```bash
 # 설정 초기화
-ollama-client config init
+ollac config init
 
 # 모델 설정 후 채팅
-ollama-client config set model llama3.2
-ollama-client chat "안녕"
+ollac config set model llama3.2
+ollac chat "안녕"
 
 # 파이프로 텍스트 변환
-cat error.log | ollama-client pipe "Find the root cause"
+cat error.log | ollac pipe "Find the root cause"
 
 # 셸 명령어 생성
-ollama-client gen "find all Go files modified in the last 24 hours"
+ollac gen "find all Go files modified in the last 24 hours"
 
 # 프로젝트 인덱싱 후 에이전트 실행
-ollama-client rag index .
-ollama-client run "이 프로젝트 구조를 요약해"
+ollac rag index .
+ollac run "이 프로젝트 구조를 요약해"
 ```
 
 ---
@@ -64,11 +64,11 @@ ollama-client run "이 프로젝트 구조를 요약해"
 ### `chat` — 채팅
 
 ```bash
-ollama-client chat "질문"                          # 단발성
-ollama-client chat                                  # 인터랙티브 REPL
-echo "질문" | ollama-client chat                    # stdin 입력
-ollama-client chat --session <id> "이어서 질문"     # 세션 이어하기
-ollama-client chat --system "역할 지정" "질문"      # 시스템 프롬프트 오버라이드
+ollac chat "질문"                          # 단발성
+ollac chat                                  # 인터랙티브 REPL
+echo "질문" | ollac chat                    # stdin 입력
+ollac chat --session <id> "이어서 질문"     # 세션 이어하기
+ollac chat --system "역할 지정" "질문"      # 시스템 프롬프트 오버라이드
 ```
 
 옵션:
@@ -94,9 +94,9 @@ REPL에서 사용 가능한 슬래시 명령어:
 stdin으로 받은 텍스트를 LLM이 변환해 stdout으로 출력한다. 도구/세션/RAG 없이 순수 텍스트 변환에 집중한다.
 
 ```bash
-cat data.txt | ollama-client pipe "Extract timestamps to JSON"
-curl -s https://api.example.com/logs | ollama-client pipe "Summarize errors by category"
-journalctl -xe | tail -50 | ollama-client pipe "Find the root cause of this failure"
+cat data.txt | ollac pipe "Extract timestamps to JSON"
+curl -s https://api.example.com/logs | ollac pipe "Summarize errors by category"
+journalctl -xe | tail -50 | ollac pipe "Find the root cause of this failure"
 ```
 
 옵션:
@@ -110,9 +110,9 @@ journalctl -xe | tail -50 | ollama-client pipe "Find the root cause of this fail
 ### `commit` — 커밋 메시지 생성
 
 ```bash
-ollama-client commit                        # git diff --staged 자동 실행
-git diff HEAD~1 | ollama-client commit      # 파이프로 diff 전달
-ollama-client commit --commit               # 생성된 메시지로 git commit 실행 (확인 후)
+ollac commit                        # git diff --staged 자동 실행
+git diff HEAD~1 | ollac commit      # 파이프로 diff 전달
+ollac commit --commit               # 생성된 메시지로 git commit 실행 (확인 후)
 ```
 
 | 플래그 | 설명 |
@@ -124,9 +124,9 @@ ollama-client commit --commit               # 생성된 메시지로 git commit 
 ### `explain` — 코드/에러 설명
 
 ```bash
-cat crash.log | ollama-client explain
-ollama-client explain ./internal/orchestrator/agent.go
-ollama-client explain --lang Korean ./main.go
+cat crash.log | ollac explain
+ollac explain ./internal/orchestrator/agent.go
+ollac explain --lang Korean ./main.go
 ```
 
 | 플래그 | 설명 |
@@ -140,9 +140,9 @@ ollama-client explain --lang Korean ./main.go
 파일을 읽고 변환한 뒤 덮어쓴다. 에이전트 루프 없이 단순 변환에 최적화돼 소형 모델에 적합하다.
 
 ```bash
-ollama-client rewrite main.go "변수명을 스네이크 케이스로 변환해"
-ollama-client rewrite config.json "모든 string 값을 빈 문자열로 초기화해"
-ollama-client rewrite --dry-run main.go "포맷 정리해"   # 파일은 건드리지 않고 출력만
+ollac rewrite main.go "변수명을 스네이크 케이스로 변환해"
+ollac rewrite config.json "모든 string 값을 빈 문자열로 초기화해"
+ollac rewrite --dry-run main.go "포맷 정리해"   # 파일은 건드리지 않고 출력만
 ```
 
 | 플래그 | 설명 |
@@ -154,10 +154,10 @@ ollama-client rewrite --dry-run main.go "포맷 정리해"   # 파일은 건드�
 ### `review` — 코드 리뷰
 
 ```bash
-git diff HEAD~1 | ollama-client review
-ollama-client review ./new_feature.go
-ollama-client review --focus security ./auth.go
-git diff --staged | ollama-client review --focus performance
+git diff HEAD~1 | ollac review
+ollac review ./new_feature.go
+ollac review --focus security ./auth.go
+git diff --staged | ollac review --focus performance
 ```
 
 | 플래그 | 설명 |
@@ -172,13 +172,13 @@ git diff --staged | ollama-client review --focus performance
 
 ```bash
 # prompts.txt: 한 줄 = 한 프롬프트 (# 으로 시작하는 줄은 무시)
-ollama-client batch prompts.txt
+ollac batch prompts.txt
 
 # JSON 문자열 배열
-ollama-client batch --json queries.json
+ollac batch --json queries.json
 
 # 각 줄을 pipe처럼 처리 (각 줄 = 입력 텍스트, instruction은 동일하게 적용)
-ollama-client batch --pipe-each "JSON으로 변환해" data.txt
+ollac batch --pipe-each "JSON으로 변환해" data.txt
 ```
 
 | 플래그 | 설명 |
@@ -194,16 +194,16 @@ ollama-client batch --pipe-each "JSON으로 변환해" data.txt
 자주 쓰는 시스템 프롬프트를 이름으로 저장해 `pipe`에서 재사용한다.
 
 ```bash
-ollama-client preset save log-analyzer "You are a log analysis expert. Identify errors and root causes."
-ollama-client preset save translator "Translate the given text to Korean. Output only the translation."
+ollac preset save log-analyzer "You are a log analysis expert. Identify errors and root causes."
+ollac preset save translator "Translate the given text to Korean. Output only the translation."
 
-ollama-client preset list
-ollama-client preset show log-analyzer
-ollama-client preset delete log-analyzer
+ollac preset list
+ollac preset show log-analyzer
+ollac preset delete log-analyzer
 
 # pipe에서 사용
-cat app.log | ollama-client pipe --preset log-analyzer "분석해"
-curl -s api/data | ollama-client pipe --preset translator "번역해"
+cat app.log | ollac pipe --preset log-analyzer "분석해"
+curl -s api/data | ollac pipe --preset translator "번역해"
 ```
 
 ---
@@ -214,18 +214,18 @@ curl -s api/data | ollama-client pipe --preset translator "번역해"
 명령어만 출력하고 설명은 붙이지 않는다.
 
 ```bash
-ollama-client gen "find all Go files modified in the last 24 hours"
-ollama-client gen "list the 5 largest files in current directory"
-ollama-client gen "count lines of code excluding vendor and node_modules"
+ollac gen "find all Go files modified in the last 24 hours"
+ollac gen "list the 5 largest files in current directory"
+ollac gen "count lines of code excluding vendor and node_modules"
 
 # 확인 후 즉시 실행
-ollama-client gen --exec "show disk usage grouped by top-level directory"
+ollac gen --exec "show disk usage grouped by top-level directory"
 ```
 
 stdin에 컨텍스트가 있으면 자동으로 포함된다:
 
 ```bash
-cat Makefile | ollama-client gen "add a lint target similar to the existing test target"
+cat Makefile | ollac gen "add a lint target similar to the existing test target"
 ```
 
 옵션:
@@ -243,12 +243,12 @@ cat Makefile | ollama-client gen "add a lint target similar to the existing test
 JSON 기반 오케스트레이터가 최대 `max_steps`번 도구를 실행하며 최종 답변을 낸다.
 
 ```bash
-ollama-client run "이 프로젝트의 의존성을 package.json에서 읽어서 요약해"
-ollama-client run --show-trace "도구 선택 과정을 보고 싶어"
-ollama-client run --session <id> "이전 맥락을 이어서 질문"
-ollama-client run --session <id> --fork-session "같은 기록에서 새 분기"
-ollama-client run --dry-run "도구를 실행하지 않고 계획만 확인"
-echo "분석할 내용" | ollama-client run "이 텍스트를 분석해"
+ollac run "이 프로젝트의 의존성을 package.json에서 읽어서 요약해"
+ollac run --show-trace "도구 선택 과정을 보고 싶어"
+ollac run --session <id> "이전 맥락을 이어서 질문"
+ollac run --session <id> --fork-session "같은 기록에서 새 분기"
+ollac run --dry-run "도구를 실행하지 않고 계획만 확인"
+echo "분석할 내용" | ollac run "이 텍스트를 분석해"
 ```
 
 내장 도구:
@@ -270,8 +270,8 @@ echo "분석할 내용" | ollama-client run "이 텍스트를 분석해"
 #### 인덱싱
 
 ```bash
-ollama-client rag index .          # 현재 디렉터리
-ollama-client rag index ./src      # 특정 경로
+ollac rag index .          # 현재 디렉터리
+ollac rag index ./src      # 특정 경로
 ```
 
 기본 설정된 임베딩 모델(기본값: `nomic-embed-text`)을 사용하여 의미 벡터를 추출하며, 증분 업데이트 방식으로 변경된 파일만 재인덱싱합니다.
@@ -280,7 +280,7 @@ ollama-client rag index ./src      # 특정 경로
 #### 키워드 검색
 
 ```bash
-ollama-client rag search "orchestrator"   # JSON 형태로 매칭 청크 출력
+ollac rag search "orchestrator"   # JSON 형태로 매칭 청크 출력
 ```
 
 #### 질의 응답
@@ -288,11 +288,11 @@ ollama-client rag search "orchestrator"   # JSON 형태로 매칭 청크 출력
 인덱스에서 관련 코드/문서를 찾아 컨텍스트로 삼아 LLM이 답변한다.
 
 ```bash
-ollama-client rag query "How is the ollama client initialized?"
-ollama-client rag query "Where is error handling defined?"
+ollac rag query "How is the ollama client initialized?"
+ollac rag query "Where is error handling defined?"
 
 # 인덱스가 없으면 현재 디렉터리를 자동으로 인덱싱
-ollama-client rag query --auto-index "What tools are registered by default?"
+ollac rag query --auto-index "What tools are registered by default?"
 ```
 
 옵션:
@@ -307,10 +307,10 @@ ollama-client rag query --auto-index "What tools are registered by default?"
 ### `session` — 세션 관리
 
 ```bash
-ollama-client session list                           # 최근 세션 목록
-ollama-client session show <id>                      # 세션 상세 조회
-ollama-client session fork <id>                      # 세션 분기
-ollama-client session replay <id>                    # 세션 재생
+ollac session list                           # 최근 세션 목록
+ollac session show <id>                      # 세션 상세 조회
+ollac session fork <id>                      # 세션 분기
+ollac session replay <id>                    # 세션 재생
 ```
 
 ---
@@ -318,11 +318,11 @@ ollama-client session replay <id>                    # 세션 재생
 ### `config` — 설정 관리
 
 ```bash
-ollama-client config init                   # 기본 설정 파일 생성
-ollama-client config init --with-examples   # 예제 프롬프트 포함 생성
-ollama-client config show                   # 현재 설정 출력
-ollama-client config set model llama3.2     # 값 업데이트
-ollama-client config profile --model gemma4:e4b   # 모델 프로파일 적용 결과 확인
+ollac config init                   # 기본 설정 파일 생성
+ollac config init --with-examples   # 예제 프롬프트 포함 생성
+ollac config show                   # 현재 설정 출력
+ollac config set model llama3.2     # 값 업데이트
+ollac config profile --model gemma4:e4b   # 모델 프로파일 적용 결과 확인
 ```
 
 ---
@@ -330,9 +330,9 @@ ollama-client config profile --model gemma4:e4b   # 모델 프로파일 적용 �
 ### `mcp` — MCP 서버
 
 ```bash
-ollama-client mcp list                  # 설정된 서버 목록
-ollama-client mcp tools --server docs  # 서버별 도구 목록
-ollama-client mcp health --server docs # 연결 상태 확인
+ollac mcp list                  # 설정된 서버 목록
+ollac mcp tools --server docs  # 서버별 도구 목록
+ollac mcp health --server docs # 연결 상태 확인
 ```
 
 ---
@@ -340,15 +340,15 @@ ollama-client mcp health --server docs # 연결 상태 확인
 ### `model` — 모델 관리 및 벤치마크
 
 ```bash
-ollama-client model list        # 로컬에 설치된 모델 목록
-ollama-client model benchmark   # 로컬 하드웨어에서 모델의 TTFT 및 TPS 속도 성능 측정
+ollac model list        # 로컬에 설치된 모델 목록
+ollac model benchmark   # 로컬 하드웨어에서 모델의 TTFT 및 TPS 속도 성능 측정
 ```
 
 ---
 
 ## 설정 파일
 
-기본 경로: `~/.config/ollama-client/config.json`
+기본 경로: `~/.config/ollac/config.json`
 
 ```json
 {
@@ -364,10 +364,10 @@ ollama-client model benchmark   # 로컬 하드웨어에서 모델의 TTFT 및 T
   "shell_policy": "allow",
   "http_policy": "allow",
   "mcp_policy": "allow",
-  "rag_index_path": "~/.config/ollama-client/rag-index.json",
+  "rag_index_path": "~/.config/ollac/rag-index.json",
   "rag_embedding_model": "nomic-embed-text",
-  "session_dir": "~/.config/ollama-client/sessions",
-  "prompt_template_dir": "~/.config/ollama-client/prompts",
+  "session_dir": "~/.config/ollac/sessions",
+  "prompt_template_dir": "~/.config/ollac/prompts",
   "prompt_profile": "default",
   "mcp_servers": {
     "docs": {
@@ -428,7 +428,7 @@ default.orchestrator_rules.txt
 
 ## AGENT.md — 전역 시스템 프롬프트
 
-`~/.config/ollama-client/AGENT.md` 파일을 생성하면 모든 명령어의 시스템 프롬프트 앞에 자동으로 주입된다.  
+`~/.config/ollac/AGENT.md` 파일을 생성하면 모든 명령어의 시스템 프롬프트 앞에 자동으로 주입된다.  
 프로젝트 컨텍스트, 언어 설정, 코딩 규칙 등 반복적으로 전달해야 하는 내용을 한 곳에 관리할 수 있다.
 
 ```markdown

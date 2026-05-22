@@ -1,6 +1,6 @@
 SHELL := /bin/bash
 
-APP_NAME := ollama-client
+APP_NAME := ollac
 BUILD_DIR := build
 BIN_PATH := $(BUILD_DIR)/$(APP_NAME)
 
