@@ -91,18 +91,11 @@ func NewClient(baseURL string, timeout time.Duration, logger *slog.Logger) *Clie
 
 func (c *Client) ChatStream(ctx context.Context, req ChatRequest, onChunk func(ChatStreamResponse) error) error {
 	// 강제 Gemini 우회 규칙 체크
-	if c.shouldForceGemini(req) {
-		c.logger.Info("강제 Gemini 우회 규칙 감지. Gemini API로 즉시 요청을 보냅니다.")
-		geminiRes, geminiErr := CallGeminiAPI(ctx, "", req.Messages)
-		if geminiErr == nil {
-			chunk := ChatStreamResponse{
-				Message: Message{Role: "assistant", Content: geminiRes},
-				Done:    true,
-			}
-			return onChunk(chunk)
+	if text, forced, err := c.geminiForce(ctx, req); forced {
+		if err != nil {
+			return err
 		}
-		c.logger.Error("강제 Gemini API 호출 실패", "error", geminiErr)
-		return geminiErr
+		return onChunk(ChatStreamResponse{Message: Message{Role: "assistant", Content: text}, Done: true})
 	}
 
 	payload, err := json.Marshal(req)
@@ -125,28 +118,10 @@ func (c *Client) ChatStream(ctx context.Context, req ChatRequest, onChunk func(C
 
 	resp, err := c.httpClient.Do(httpReq)
 	if err != nil || (resp != nil && resp.StatusCode != http.StatusOK) {
-		var localErr error
-		if err != nil {
-			localErr = err
-		} else {
-			body, _ := io.ReadAll(io.LimitReader(resp.Body, 16*1024))
-			resp.Body.Close()
-			localErr = fmt.Errorf("Ollama 서버가 오류를 반환했습니다: %s", strings.TrimSpace(string(body)))
+		localErr := c.localCallError(err, resp)
+		if text, ok := c.geminiFallback(ctx, req, localErr); ok {
+			return onChunk(ChatStreamResponse{Message: Message{Role: "assistant", Content: text}, Done: true})
 		}
-
-		if os.Getenv("GEMINI_API_KEY") != "" {
-			c.logger.Warn("로컬 Ollama 호출 실패. Gemini API로 자동 폴백합니다...", "error", localErr)
-			geminiRes, geminiErr := CallGeminiAPI(ctx, "", req.Messages)
-			if geminiErr == nil {
-				chunk := ChatStreamResponse{
-					Message: Message{Role: "assistant", Content: geminiRes},
-					Done:    true,
-				}
-				return onChunk(chunk)
-			}
-			c.logger.Error("Gemini 폴백 호출 실패", "error", geminiErr)
-		}
-
 		if err != nil {
 			return apperrors.New(apperrors.KindModel, "ollama.ChatStream", "Ollama 서버 호출에 실패했습니다", err)
 		}
@@ -181,7 +156,6 @@ func (c *Client) ChatStream(ctx context.Context, req ChatRequest, onChunk func(C
 	c.logger.Debug("ollama stream completed", "chunks", chunks)
 	return nil
 }
-
 
 func (c *Client) ListModels(ctx context.Context) ([]ModelInfo, error) {
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/api/tags", nil)
@@ -253,20 +227,13 @@ func (c *Client) PullModel(ctx context.Context, name string, onProgress func(Pul
 	return nil
 }
 
-
-
 func (c *Client) Chat(ctx context.Context, req ChatRequest) (ChatResponse, error) {
 	// 강제 Gemini 우회 규칙 체크
-	if c.shouldForceGemini(req) {
-		c.logger.Info("강제 Gemini 우회 규칙 감지. Gemini API로 즉시 요청을 보냅니다.")
-		geminiRes, geminiErr := CallGeminiAPI(ctx, "", req.Messages)
-		if geminiErr == nil {
-			return ChatResponse{
-				Message: Message{Role: "assistant", Content: geminiRes},
-			}, nil
+	if text, forced, err := c.geminiForce(ctx, req); forced {
+		if err != nil {
+			return ChatResponse{}, err
 		}
-		c.logger.Error("강제 Gemini API 호출 실패", "error", geminiErr)
-		return ChatResponse{}, geminiErr
+		return ChatResponse{Message: Message{Role: "assistant", Content: text}}, nil
 	}
 
 	payload, err := json.Marshal(req)
@@ -290,26 +257,10 @@ func (c *Client) Chat(ctx context.Context, req ChatRequest) (ChatResponse, error
 
 	resp, err := c.httpClient.Do(httpReq)
 	if err != nil || (resp != nil && resp.StatusCode != http.StatusOK) {
-		var localErr error
-		if err != nil {
-			localErr = err
-		} else {
-			body, _ := io.ReadAll(io.LimitReader(resp.Body, 16*1024))
-			resp.Body.Close()
-			localErr = fmt.Errorf("Ollama 서버가 오류를 반환했습니다: %s", strings.TrimSpace(string(body)))
+		localErr := c.localCallError(err, resp)
+		if text, ok := c.geminiFallback(ctx, req, localErr); ok {
+			return ChatResponse{Message: Message{Role: "assistant", Content: text}}, nil
 		}
-
-		if os.Getenv("GEMINI_API_KEY") != "" {
-			c.logger.Warn("로컬 Ollama 호출 실패. Gemini API로 자동 폴백합니다...", "error", localErr)
-			geminiRes, geminiErr := CallGeminiAPI(ctx, "", req.Messages)
-			if geminiErr == nil {
-				return ChatResponse{
-					Message: Message{Role: "assistant", Content: geminiRes},
-				}, nil
-			}
-			c.logger.Error("Gemini 폴백 호출 실패", "error", geminiErr)
-		}
-
 		if err != nil {
 			return ChatResponse{}, apperrors.New(apperrors.KindModel, "ollama.Chat", "Ollama 서버 호출에 실패했습니다", err)
 		}
@@ -326,6 +277,47 @@ func (c *Client) Chat(ctx context.Context, req ChatRequest) (ChatResponse, error
 	}
 
 	return result, nil
+}
+
+// localCallError는 Ollama 호출 결과를 단일 에러로 정규화한다.
+// 전송 자체가 실패하면 err를, 비정상 상태 코드면 응답 본문을 담은 에러를 반환한다.
+func (c *Client) localCallError(err error, resp *http.Response) error {
+	if err != nil {
+		return err
+	}
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 16*1024))
+	resp.Body.Close()
+	return fmt.Errorf("Ollama 서버가 오류를 반환했습니다: %s", strings.TrimSpace(string(body)))
+}
+
+// geminiForce는 강제 Gemini 우회 규칙에 해당하면 Gemini 응답 텍스트를 반환한다.
+// forced==false면 규칙 미해당이며 호출 측은 일반 Ollama 경로로 진행해야 한다.
+func (c *Client) geminiForce(ctx context.Context, req ChatRequest) (text string, forced bool, err error) {
+	if !c.shouldForceGemini(req) {
+		return "", false, nil
+	}
+	c.logger.Info("강제 Gemini 우회 규칙 감지. Gemini API로 즉시 요청을 보냅니다.")
+	res, callErr := CallGeminiAPI(ctx, "", req.Messages)
+	if callErr != nil {
+		c.logger.Error("강제 Gemini API 호출 실패", "error", callErr)
+		return "", true, callErr
+	}
+	return res, true, nil
+}
+
+// geminiFallback은 로컬 Ollama 호출 실패 시 GEMINI_API_KEY가 있으면 폴백을 시도한다.
+// ok==false면 폴백 불가(키 없음 또는 호출 실패)이며 호출 측은 원래 에러를 반환해야 한다.
+func (c *Client) geminiFallback(ctx context.Context, req ChatRequest, localErr error) (text string, ok bool) {
+	if os.Getenv("GEMINI_API_KEY") == "" {
+		return "", false
+	}
+	c.logger.Warn("로컬 Ollama 호출 실패. Gemini API로 자동 폴백합니다...", "error", localErr)
+	res, callErr := CallGeminiAPI(ctx, "", req.Messages)
+	if callErr != nil {
+		c.logger.Error("Gemini 폴백 호출 실패", "error", callErr)
+		return "", false
+	}
+	return res, true
 }
 
 func (c *Client) shouldForceGemini(req ChatRequest) bool {

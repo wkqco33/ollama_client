@@ -11,10 +11,18 @@ import (
 	"ollama_client/internal/apperrors"
 )
 
+func previewPrompt(s string) string {
+	s = strings.ReplaceAll(s, "\n", " ")
+	if len(s) > 60 {
+		return s[:60] + "..."
+	}
+	return s
+}
+
 func newPresetCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "preset",
-		Short: "pipe/gen에서 재사용할 시스템 프롬프트 프리셋을 관리합니다",
+		Short: "pipe에서 재사용할 시스템 프롬프트 프리셋을 관리합니다 (내장: explain, review)",
 	}
 	cmd.AddCommand(newPresetListCmd())
 	cmd.AddCommand(newPresetSaveCmd())
@@ -33,22 +41,33 @@ func newPresetListCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			out := cmd.OutOrStdout()
 			presets := runtime.Config.Presets
-			if len(presets) == 0 {
-				fmt.Fprintln(cmd.OutOrStdout(), "저장된 프리셋이 없습니다.")
-				return nil
+
+			// 내장 프리셋 (사용자 프리셋이 같은 이름으로 오버라이드하면 [user]로 표시)
+			builtinNames := make([]string, 0, len(builtinPresets))
+			for name := range builtinPresets {
+				builtinNames = append(builtinNames, name)
 			}
+			sort.Strings(builtinNames)
+			for _, name := range builtinNames {
+				if _, overridden := presets[name]; overridden {
+					continue
+				}
+				fmt.Fprintf(out, "%-20s  [builtin] %s\n", name, previewPrompt(builtinPresets[name]))
+			}
+
 			names := make([]string, 0, len(presets))
 			for name := range presets {
 				names = append(names, name)
 			}
 			sort.Strings(names)
 			for _, name := range names {
-				preview := presets[name]
-				if len(preview) > 60 {
-					preview = preview[:60] + "..."
-				}
-				fmt.Fprintf(cmd.OutOrStdout(), "%-20s  %s\n", name, preview)
+				fmt.Fprintf(out, "%-20s  %s\n", name, previewPrompt(presets[name]))
+			}
+
+			if len(names) == 0 && len(builtinNames) == 0 {
+				fmt.Fprintln(out, "저장된 프리셋이 없습니다.")
 			}
 			return nil
 		},
@@ -93,7 +112,7 @@ func newPresetShowCmd() *cobra.Command {
 				return err
 			}
 			name := args[0]
-			prompt, ok := runtime.Config.Presets[name]
+			prompt, ok := resolvePreset(runtime.Config, name)
 			if !ok {
 				return apperrors.New(apperrors.KindUsage, "cmd.presetShow",
 					fmt.Sprintf("프리셋 '%s'을 찾지 못했습니다", name), nil)

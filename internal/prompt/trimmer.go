@@ -28,7 +28,7 @@ func LimitTextMiddleTruncate(text string, maxLen int) string {
 	return fmt.Sprintf("%s\n... [중략: %d자 축소됨] ...\n%s", prefix, removed, suffix)
 }
 
-// TrimHistory는 메시지 히스토리의 총 글자 수가 budget을 초과하지 않도록 
+// TrimHistory는 메시지 히스토리의 총 글자 수가 budget을 초과하지 않도록
 // 오래된 메시지 내의 도구 출력 등 방대한 데이터의 중간을 자르는 방식으로 동적 트리밍합니다.
 func TrimHistory(messages []ollama.Message, budget int) []ollama.Message {
 	if budget <= 0 {

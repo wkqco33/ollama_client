@@ -8,7 +8,10 @@ import (
 )
 
 func TestIsPDF(t *testing.T) {
-	cases := []struct{ path string; want bool }{
+	cases := []struct {
+		path string
+		want bool
+	}{
 		{"doc.pdf", true},
 		{"DOC.PDF", true},
 		{"doc.txt", false},
@@ -22,7 +25,10 @@ func TestIsPDF(t *testing.T) {
 }
 
 func TestIsImage(t *testing.T) {
-	cases := []struct{ path string; want bool }{
+	cases := []struct {
+		path string
+		want bool
+	}{
 		{"photo.jpg", true},
 		{"photo.JPEG", true},
 		{"image.PNG", true},

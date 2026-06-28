@@ -11,7 +11,6 @@ import (
 
 	"ollama_client/internal/app"
 	"ollama_client/internal/apperrors"
-	"ollama_client/internal/ollama"
 	"ollama_client/internal/ui"
 )
 
@@ -62,24 +61,13 @@ func newGenCmd() *cobra.Command {
 			ctx, cancel := context.WithTimeout(cmd.Context(), runtime.Config.Timeout())
 			defer cancel()
 
-			terminal.StartStatus("명령어 생성 중")
-
 			sysPrompt := prependAgentMD(runtime.AgentSystemPrompt, genSystemPrompt)
-			resp, err := client.Chat(ctx, ollama.ChatRequest{
-				Model: runtime.Config.Model,
-				Messages: []ollama.Message{
-					{Role: "system", Content: sysPrompt},
-					{Role: "user", Content: userMsg},
-				},
-				Stream: false,
-			})
-			terminal.StopStatus()
+			content, _, err := generateText(ctx, client, terminal, runtime.Config.Model, sysPrompt, userMsg, "명령어 생성 중")
 			if err != nil {
 				return err
 			}
 
-			generated := strings.TrimSpace(resp.Message.Content)
-			generated = stripCodeFence(generated)
+			generated := stripCodeFence(strings.TrimSpace(content))
 
 			fmt.Fprintln(cmd.OutOrStdout(), generated)
 

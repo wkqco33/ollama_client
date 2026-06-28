@@ -76,20 +76,10 @@ func newBatchCmd() *cobra.Command {
 				}
 				messages = append(messages, ollama.Message{Role: "user", Content: userMsg})
 
-				var wroteOutput bool
-				err = client.ChatStream(ctx, ollama.ChatRequest{
+				_, _, err = streamChat(ctx, client, terminal, cmd.OutOrStdout(), ollama.ChatRequest{
 					Model:    runtime.Config.Model,
 					Messages: messages,
 					Stream:   true,
-				}, func(chunk ollama.ChatStreamResponse) error {
-					if chunk.Message.Content != "" {
-						if !wroteOutput {
-							terminal.StopStatus()
-							wroteOutput = true
-						}
-						return terminal.WriteOutput(chunk.Message.Content)
-					}
-					return nil
 				})
 				cancel()
 
@@ -97,9 +87,6 @@ func newBatchCmd() *cobra.Command {
 					terminal.StopStatus()
 					terminal.WriteErrorLine(fmt.Sprintf("[%d/%d] 오류: %s", i+1, len(prompts), err.Error()))
 					continue
-				}
-				if wroteOutput {
-					fmt.Fprintln(cmd.OutOrStdout())
 				}
 			}
 			return nil

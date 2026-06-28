@@ -11,7 +11,6 @@ import (
 
 	"ollama_client/internal/app"
 	"ollama_client/internal/apperrors"
-	"ollama_client/internal/ollama"
 	"ollama_client/internal/ui"
 )
 
@@ -67,24 +66,13 @@ func newCommitCmd() *cobra.Command {
 			ctx, cancel := context.WithTimeout(cmd.Context(), runtime.Config.Timeout())
 			defer cancel()
 
-			terminal.StartStatus("커밋 메시지 생성 중")
-
 			sysPrompt := prependAgentMD(runtime.AgentSystemPrompt, commitSystemPrompt)
-			resp, err := client.Chat(ctx, ollama.ChatRequest{
-				Model: runtime.Config.Model,
-				Messages: []ollama.Message{
-					{Role: "system", Content: sysPrompt},
-					{Role: "user", Content: diff},
-				},
-				Stream: false,
-			})
-			terminal.StopStatus()
+			content, _, err := generateText(ctx, client, terminal, runtime.Config.Model, sysPrompt, diff, "커밋 메시지 생성 중")
 			if err != nil {
 				return err
 			}
 
-			message := strings.TrimSpace(resp.Message.Content)
-			message = stripCodeFence(message)
+			message := stripCodeFence(strings.TrimSpace(content))
 
 			fmt.Fprintln(cmd.OutOrStdout(), message)
 

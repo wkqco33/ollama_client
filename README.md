@@ -6,14 +6,12 @@ Ollama로 서비스하는 sLLM을 로컬에서 다루기 위한 Go 기반 CLI �
 ## 기능
 
 - **채팅** — 스트리밍 단발성 및 인터랙티브 REPL
-- **파이프 필터** — stdin 텍스트를 LLM으로 변환해 stdout으로 출력
+- **파이프 필터** — stdin 텍스트를 LLM으로 변환해 stdout으로 출력 (코드 설명·리뷰용 내장 프리셋 포함)
 - **셸 명령어 생성** — 자연어 설명으로 실행 가능한 셸 명령어 생성
 - **커밋 메시지 생성** — git diff 분석 후 커밋 메시지 자동 작성
-- **코드 설명** — 파일이나 에러를 받아 설명 생성
 - **파일 변환** — 파일 내용을 LLM으로 변환해 덮어쓰기
-- **코드 리뷰** — diff나 파일을 받아 리뷰 코멘트 생성
 - **일괄 처리** — 여러 프롬프트를 파일로 순서대로 실행
-- **프리셋** — 자주 쓰는 시스템 프롬프트를 이름으로 저장/재사용
+- **프리셋** — 자주 쓰는 시스템 프롬프트를 이름으로 저장/재사용 (내장: `explain`, `review`)
 - **에이전트** — 파일/검색/셸/HTTP 도구와 RAG를 활용한 멀티스텝 실행
 - **하이브리드 RAG** — 로컬 디렉터리 인덱싱, 키워드 + 코사인 유사도 벡터 하이브리드 검색, 질의 응답 및 자동 모델 다운로드
 - **동적 트리머 (Trimmer)** — 대화 버젯 초과 시 중요 앞뒤 맥락만 유지하고 중간을 절삭하는 컨텍스트 최적화
@@ -89,21 +87,38 @@ REPL에서 사용 가능한 슬래시 명령어:
 
 ---
 
-### `pipe` — stdin 텍스트 필터
+### `pipe` — stdin/파일 텍스트 필터
 
-stdin으로 받은 텍스트를 LLM이 변환해 stdout으로 출력한다. 도구/세션/RAG 없이 순수 텍스트 변환에 집중한다.
+stdin(또는 `--file`)으로 받은 텍스트를 LLM이 변환해 stdout으로 출력한다. 도구/세션/RAG 없이 순수 텍스트 변환에 집중한다.
 
 ```bash
 cat data.txt | ollac pipe "Extract timestamps to JSON"
 curl -s https://api.example.com/logs | ollac pipe "Summarize errors by category"
 journalctl -xe | tail -50 | ollac pipe "Find the root cause of this failure"
+ollac pipe --file report.pdf "이 문서를 요약해줘"     # PDF/이미지/텍스트 파일 입력
 ```
+
+**내장 프리셋** — 코드 설명·리뷰 같은 자주 쓰는 작업은 `--preset`으로 바로 사용한다.
+
+```bash
+cat main.go | ollac pipe --preset explain               # 코드/에러 설명
+ollac pipe --preset explain --file ./agent.go "한국어로 설명"
+git diff HEAD~1 | ollac pipe --preset review            # 코드/diff 리뷰
+git diff | ollac pipe --preset review "focus on security"   # 집중 영역은 instruction으로 지정
+```
+
+`--preset`/`--system`/`--file` 중 하나라도 주면 instruction은 생략할 수 있다.
+사용 가능한 프리셋(내장 + 사용자 정의)은 `ollac preset list`로 확인한다.
 
 옵션:
 
 | 플래그 | 설명 |
 |--------|------|
+| `--preset <이름>` | 프리셋을 시스템 프롬프트로 사용 (내장: `explain`, `review`) |
 | `--system <text>` | 시스템 프롬프트 오버라이드 |
+| `--file <경로>` | 처리할 파일 (PDF/이미지/텍스트) |
+| `--format json` | 응답을 JSON 형식으로 반환하도록 지시 |
+| `--schema <경로>` | JSON Schema로 출력 형식을 강제 |
 
 ---
 
@@ -121,20 +136,6 @@ ollac commit --commit               # 생성된 메시지로 git commit 실행 (
 
 ---
 
-### `explain` — 코드/에러 설명
-
-```bash
-cat crash.log | ollac explain
-ollac explain ./internal/orchestrator/agent.go
-ollac explain --lang Korean ./main.go
-```
-
-| 플래그 | 설명 |
-|--------|------|
-| `--lang <언어>` | 응답 언어 지정 (예: Korean, English) |
-
----
-
 ### `rewrite` — 파일 직접 변환
 
 파일을 읽고 변환한 뒤 덮어쓴다. 에이전트 루프 없이 단순 변환에 최적화돼 소형 모델에 적합하다.
@@ -148,21 +149,6 @@ ollac rewrite --dry-run main.go "포맷 정리해"   # 파일은 건드리지 �
 | 플래그 | 설명 |
 |--------|------|
 | `--dry-run` | 파일을 덮어쓰지 않고 변환 결과를 stdout으로 출력 |
-
----
-
-### `review` — 코드 리뷰
-
-```bash
-git diff HEAD~1 | ollac review
-ollac review ./new_feature.go
-ollac review --focus security ./auth.go
-git diff --staged | ollac review --focus performance
-```
-
-| 플래그 | 설명 |
-|--------|------|
-| `--focus <영역>` | `all`(기본값) \| `security` \| `performance` \| `style` |
 
 ---
 
@@ -348,7 +334,7 @@ ollac model benchmark   # 로컬 하드웨어에서 모델의 TTFT 및 TPS 속�
 
 ## 설정 파일
 
-기본 경로: `~/.config/ollac/config.json`
+기본 경로: `~/.config/ollama-client/config.json`
 
 ```json
 {
@@ -364,10 +350,10 @@ ollac model benchmark   # 로컬 하드웨어에서 모델의 TTFT 및 TPS 속�
   "shell_policy": "allow",
   "http_policy": "allow",
   "mcp_policy": "allow",
-  "rag_index_path": "~/.config/ollac/rag-index.json",
+  "rag_index_path": "~/.config/ollama-client/rag-index.json",
   "rag_embedding_model": "nomic-embed-text",
-  "session_dir": "~/.config/ollac/sessions",
-  "prompt_template_dir": "~/.config/ollac/prompts",
+  "session_dir": "~/.config/ollama-client/sessions",
+  "prompt_template_dir": "~/.config/ollama-client/prompts",
   "prompt_profile": "default",
   "mcp_servers": {
     "docs": {
@@ -428,7 +414,7 @@ default.orchestrator_rules.txt
 
 ## AGENT.md — 전역 시스템 프롬프트
 
-`~/.config/ollac/AGENT.md` 파일을 생성하면 모든 명령어의 시스템 프롬프트 앞에 자동으로 주입된다.  
+`~/.config/ollama-client/AGENT.md` 파일을 생성하면 모든 명령어의 시스템 프롬프트 앞에 자동으로 주입된다.  
 프로젝트 컨텍스트, 언어 설정, 코딩 규칙 등 반복적으로 전달해야 하는 내용을 한 곳에 관리할 수 있다.
 
 ```markdown
@@ -440,7 +426,7 @@ default.orchestrator_rules.txt
 ```
 
 파일이 없거나 비어 있으면 기존 동작 그대로 작동한다.  
-적용 대상: `chat`, `run`, `pipe`, `gen`, `commit`, `explain`, `rewrite`, `review`, `batch`, `rag query`
+적용 대상: `chat`, `run`, `pipe`(내장 프리셋 포함), `gen`, `commit`, `rewrite`, `batch`, `rag query`
 
 ---
 
@@ -457,8 +443,15 @@ default.orchestrator_rules.txt
 ## 로컬-클라우드 하이브리드 라우팅 & 컨텍스트 최적화
 
 ### 1. 하이브리드 라우팅 (Gemini API 연동)
-환경변수 `GEMINI_API_KEY`가 감지되면, 로컬 Ollama 모델 호출이 불가능한 상태(네트워크 오류, 하드웨어 OOM 등)일 때 클라우드 Gemini API(`gemini-1.5-flash`)로 자동 우회(Fallback) 처리하여 연속성을 지킵니다.
-또한, 프롬프트 끝에 `[gemini]`나 `[cloud]`라는 키워드를 포함시키거나, `--model gemini` 또는 `--model cloud`를 주입하면 로컬 단계를 건너뛰고 Gemini API를 즉시 사용합니다.
+환경변수 `GEMINI_API_KEY`가 감지되면, 로컬 Ollama 모델 호출이 불가능한 상태(네트워크 오류, 하드웨어 OOM 등)일 때 클라우드 Gemini API로 자동 우회(Fallback) 처리하여 연속성을 지킵니다.
+또한, 프롬프트 끝에 `[gemini]`나 `[cloud]`라는 키워드를 포함시키거나, `--model gemini` 또는 `--model cloud`를 주입하면 로컬 단계를 건너뛰고 Gemini API를 즉시 사용합니다. (이 라우팅 키워드는 Gemini로 전달되는 프롬프트에서 자동 제거됩니다.)
+
+사용할 Gemini 모델은 환경변수 `GEMINI_MODEL`로 지정할 수 있으며, 미설정 시 기본값 `gemini-1.5-flash`를 사용합니다.
+
+```bash
+export GEMINI_API_KEY="..."
+export GEMINI_MODEL="gemini-2.0-flash"   # 선택: 모델 재정의
+```
 
 ### 2. 컨텍스트 압축 및 동적 트리밍 (Context Trimmer)
 로컬 sLLM의 적은 컨텍스트 윈도우 한계를 완화하기 위해 작동합니다. 

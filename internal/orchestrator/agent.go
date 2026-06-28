@@ -649,14 +649,6 @@ func extractAllJSONObjects(raw string) []action {
 	return results
 }
 
-func extractFirstJSONObject(raw string) (string, bool) {
-	start := strings.Index(raw, "{")
-	if start < 0 {
-		return "", false
-	}
-	return extractJSONObjectAt(raw, start)
-}
-
 func extractJSONObjectAt(raw string, start int) (string, bool) {
 	if start < 0 || start >= len(raw) {
 		return "", false
@@ -754,7 +746,7 @@ func enrichAction(act action, userPrompt string) action {
 }
 
 var (
-	reQuoted  = regexp.MustCompile(`"([^"]+)"`)
+	reQuoted   = regexp.MustCompile(`"([^"]+)"`)
 	reBacktick = regexp.MustCompile("`([^`]+)`")
 )
 

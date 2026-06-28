@@ -10,7 +10,6 @@ import (
 
 	"ollama_client/internal/app"
 	"ollama_client/internal/apperrors"
-	"ollama_client/internal/ollama"
 	"ollama_client/internal/ui"
 )
 
@@ -54,29 +53,18 @@ func newRewriteCmd() *cobra.Command {
 			ctx, cancel := context.WithTimeout(cmd.Context(), runtime.Config.Timeout())
 			defer cancel()
 
-			terminal.StartStatus("변환 중")
-
 			sysPrompt := prependAgentMD(runtime.AgentSystemPrompt, rewriteSystemPrompt)
-			resp, err := client.Chat(ctx, ollama.ChatRequest{
-				Model: runtime.Config.Model,
-				Messages: []ollama.Message{
-					{Role: "system", Content: sysPrompt},
-					{Role: "user", Content: userMsg},
-				},
-				Stream: false,
-			})
-			terminal.StopStatus()
+			content, truncated, err := generateText(ctx, client, terminal, runtime.Config.Model, sysPrompt, userMsg, "변환 중")
 			if err != nil {
 				return err
 			}
 
-			if resp.DoneReason == "length" {
+			if truncated {
 				terminal.WriteErrorLine("경고: 응답이 컨텍스트 한도로 잘렸습니다. 파일이 너무 크거나 모델 컨텍스트를 늘려야 할 수 있습니다.")
 				return apperrors.New(apperrors.KindUsage, "cmd.rewrite", "응답이 잘려 파일에 쓰지 않았습니다", nil)
 			}
 
-			result := resp.Message.Content
-			result = stripCodeFence(result)
+			result := stripCodeFence(content)
 
 			if dryRun {
 				fmt.Fprint(cmd.OutOrStdout(), result)

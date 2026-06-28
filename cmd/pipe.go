@@ -6,7 +6,6 @@ import (
 	"io"
 	"os"
 	"strings"
-	"time"
 
 	"github.com/spf13/cobra"
 
@@ -14,11 +13,19 @@ import (
 	"ollama_client/internal/apperrors"
 	"ollama_client/internal/media"
 	"ollama_client/internal/ollama"
-	"ollama_client/internal/orchestrator"
 	"ollama_client/internal/ui"
 )
 
 const defaultPipeSystemPrompt = `You are a text processing tool. Process the input text according to the instruction. Output only the processed result — no explanations, no preamble, no markdown unless the instruction explicitly asks for it.`
+
+// composeInput은 입력 본문과 instruction을 user 메시지로 합친다.
+// instruction이 비어 있으면(프리셋만으로 의도가 정해진 경우) Instruction 줄을 생략한다.
+func composeInput(label, body, instruction string) string {
+	if instruction == "" {
+		return fmt.Sprintf("%s:\n%s", label, body)
+	}
+	return fmt.Sprintf("%s:\n%s\n\nInstruction: %s", label, body, instruction)
+}
 
 func newPipeCmd() *cobra.Command {
 	var systemPrompt string
@@ -28,13 +35,21 @@ func newPipeCmd() *cobra.Command {
 	var schemaPath string
 
 	cmd := &cobra.Command{
-		Use:   "pipe <instruction>",
+		Use:   "pipe [instruction]",
 		Short: "stdin 텍스트를 LLM으로 변환해 stdout으로 출력합니다",
 		Example: `  cat data.txt | ollama-client pipe "Extract timestamps to JSON"
   journalctl | tail -50 | ollama-client pipe "Find the root cause of this failure"
   ollama-client pipe --file report.pdf "이 문서를 요약해줘"
-  ollama-client pipe --file photo.jpg "이 사진을 설명해줘"`,
-		Args: cobra.MinimumNArgs(1),
+  cat main.go | ollama-client pipe --preset explain      # 코드 설명 (내장 프리셋)
+  git diff | ollama-client pipe --preset review "focus on security"`,
+		Args: func(cmd *cobra.Command, args []string) error {
+			// instruction은 보통 필수지만, --preset/--system/--file 중 하나가 있으면 생략 가능
+			if len(args) >= 1 || preset != "" || systemPrompt != "" || filePath != "" {
+				return nil
+			}
+			return apperrors.New(apperrors.KindUsage, "cmd.pipe",
+				"instruction을 입력하거나 --preset/--system/--file 중 하나를 지정하세요", nil)
+		},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			runtime, err := app.RuntimeFromContext(cmd.Context())
 			if err != nil {
@@ -55,17 +70,18 @@ func newPipeCmd() *cobra.Command {
 			}
 
 			instruction := strings.TrimSpace(strings.Join(args, " "))
-			sysPrompt := defaultPipeSystemPrompt
+
+			var sysPrompt string
 			switch {
 			case systemPrompt != "":
 				sysPrompt = systemPrompt
 			case preset != "":
-				p, ok := runtime.Config.Presets[preset]
+				p, ok := resolvePreset(runtime.Config, preset)
 				if !ok {
 					return apperrors.New(apperrors.KindUsage, "cmd.pipe",
-						fmt.Sprintf("프리셋 '%s'을 찾지 못했습니다. 'preset list'로 저장된 프리셋을 확인하세요", preset), nil)
+						fmt.Sprintf("프리셋 '%s'을 찾지 못했습니다. 'preset list'로 사용 가능한 프리셋(내장 포함)을 확인하세요", preset), nil)
 				}
-				sysPrompt = p
+				sysPrompt = prependAgentMD(runtime.AgentSystemPrompt, p)
 			default:
 				sysPrompt = prependAgentMD(runtime.AgentSystemPrompt, defaultPipeSystemPrompt)
 			}
@@ -87,30 +103,19 @@ func newPipeCmd() *cobra.Command {
 					if err != nil {
 						return apperrors.New(apperrors.KindIO, "cmd.pipe", err.Error(), err)
 					}
-					userMsg = ollama.Message{
-						Role:    "user",
-						Content: fmt.Sprintf("Document:\n%s\n\nInstruction: %s", text, instruction),
-					}
+					userMsg = ollama.Message{Role: "user", Content: composeInput("Document", text, instruction)}
 				case "image":
 					b64, err := media.EncodeImageBase64(filePath)
 					if err != nil {
 						return apperrors.New(apperrors.KindIO, "cmd.pipe", err.Error(), err)
 					}
-					userMsg = ollama.Message{
-						Role:    "user",
-						Content: instruction,
-						Images:  []string{b64},
-					}
+					userMsg = ollama.Message{Role: "user", Content: instruction, Images: []string{b64}}
 				default:
 					data, err := os.ReadFile(filePath)
 					if err != nil {
 						return apperrors.New(apperrors.KindIO, "cmd.pipe", "파일을 읽지 못했습니다", err)
 					}
-					inputText := strings.TrimSpace(string(data))
-					userMsg = ollama.Message{
-						Role:    "user",
-						Content: fmt.Sprintf("Text:\n%s\n\nInstruction: %s", inputText, instruction),
-					}
+					userMsg = ollama.Message{Role: "user", Content: composeInput("Text", strings.TrimSpace(string(data)), instruction)}
 				}
 			} else {
 				inputData, err := io.ReadAll(cmd.InOrStdin())
@@ -121,22 +126,13 @@ func newPipeCmd() *cobra.Command {
 				if inputText == "" {
 					return apperrors.New(apperrors.KindUsage, "cmd.pipe", "stdin이 비어 있습니다", nil)
 				}
-				userMsg = ollama.Message{
-					Role:    "user",
-					Content: fmt.Sprintf("Text:\n%s\n\nInstruction: %s", inputText, instruction),
-				}
+				userMsg = ollama.Message{Role: "user", Content: composeInput("Text", inputText, instruction)}
 			}
 
 			terminal.StartStatus("처리 중")
 			defer terminal.StopStatus()
 
-			var wroteOutput bool
-			var responseBuilder strings.Builder
-			var promptTokens, evalTokens int
-			var truncated bool
-			startTime := time.Now()
-
-			err = client.ChatStream(ctx, ollama.ChatRequest{
+			usage, truncated, err := streamChat(ctx, client, terminal, cmd.OutOrStdout(), ollama.ChatRequest{
 				Model: runtime.Config.Model,
 				Messages: []ollama.Message{
 					{Role: "system", Content: sysPrompt},
@@ -145,47 +141,20 @@ func newPipeCmd() *cobra.Command {
 				Stream: true,
 				Think:  runtime.Config.Think,
 				Format: formatVal,
-			}, func(chunk ollama.ChatStreamResponse) error {
-				if chunk.Message.Content != "" {
-					if !wroteOutput {
-						terminal.StopStatus()
-						wroteOutput = true
-					}
-					responseBuilder.WriteString(chunk.Message.Content)
-					return terminal.WriteOutput(chunk.Message.Content)
-				}
-				if chunk.Done {
-					promptTokens = chunk.PromptEvalCount
-					evalTokens = chunk.EvalCount
-					if chunk.DoneReason == "length" {
-						truncated = true
-					}
-				}
-				return nil
 			})
 			if err != nil {
 				return err
-			}
-
-			if wroteOutput {
-				fmt.Fprintln(cmd.OutOrStdout())
 			}
 			if truncated {
 				terminal.WriteErrorLine("경고: 응답이 컨텍스트 한도로 잘렸습니다")
 			}
 
-			duration := time.Since(startTime).Milliseconds()
-			return writeUsageStats(cmd.ErrOrStderr(), orchestrator.UsageMetrics{
-				PromptTokens: promptTokens,
-				EvalTokens:   evalTokens,
-				TotalTokens:  promptTokens + evalTokens,
-				DurationMS:   duration,
-			}, runtime.Config.ContextCharBudget, false)
+			return writeUsageStats(cmd.ErrOrStderr(), usage, runtime.Config.ContextCharBudget, false)
 		},
 	}
 
 	cmd.Flags().StringVar(&systemPrompt, "system", "", "시스템 프롬프트 오버라이드")
-	cmd.Flags().StringVar(&preset, "preset", "", "저장된 프리셋 이름을 시스템 프롬프트로 사용")
+	cmd.Flags().StringVar(&preset, "preset", "", "프리셋 이름을 시스템 프롬프트로 사용 (내장: explain, review)")
 	cmd.Flags().StringVar(&filePath, "file", "", "처리할 파일 경로 (PDF, 이미지, 텍스트)")
 	cmd.Flags().StringVar(&format, "format", "", "응답 형식 지정 (예: json)")
 	cmd.Flags().StringVar(&schemaPath, "schema", "", "응답 형식을 강제할 JSON Schema 파일 경로")

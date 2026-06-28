@@ -1,0 +1,7 @@
+# Go 소스는 항상 LF로 정규화 (gofmt 일관성 보장, Windows 체크아웃 포함)
+*.go text eol=lf
+go.mod text eol=lf
+go.sum text eol=lf
+
+# 그 외 텍스트는 git이 자동 판별하되 저장소에는 LF로 보관
+* text=auto eol=lf

@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"regexp"
 	"strings"
 	"time"
 
@@ -43,19 +44,42 @@ type GeminiResponse struct {
 	} `json:"candidates"`
 }
 
-// CallGeminiAPI는 환경변수 GEMINI_API_KEY를 사용하여 Gemini 1.5 Flash API를 직접 호출합니다.
-func CallGeminiAPI(ctx context.Context, systemPrompt string, messages []Message) (string, error) {
-	apiKey := os.Getenv("GEMINI_API_KEY")
-	if apiKey == "" {
-		return "", fmt.Errorf("GEMINI_API_KEY 환경변수가 설정되지 않았습니다")
-	}
+const defaultGeminiModel = "gemini-1.5-flash"
 
+// geminiEndpoint는 모델명을 받아 generateContent 엔드포인트 URL을 만든다.
+// 테스트에서 httptest 서버로 우회하기 위해 함수 변수로 둔다. 키는 별도 쿼리 파라미터로 부착된다.
+var geminiEndpoint = func(model string) string {
+	return "https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent"
+}
+
+// geminiModel은 사용할 Gemini 모델명을 반환한다.
+// 환경변수 GEMINI_MODEL로 재정의할 수 있으며, 없으면 기본값을 사용한다.
+func geminiModel() string {
+	if m := strings.TrimSpace(os.Getenv("GEMINI_MODEL")); m != "" {
+		return m
+	}
+	return defaultGeminiModel
+}
+
+// geminiRouteToken은 호스트 라우팅 제어 토큰([gemini]/[cloud], 대소문자 무관)을 매칭한다.
+// 이 토큰은 모델로 보낼 내용이 아니므로 Gemini 요청을 만들 때 제거한다.
+var geminiRouteToken = regexp.MustCompile(`(?i)\s*\[(?:gemini|cloud)\]\s*`)
+
+func stripRouteTokens(s string) string {
+	return strings.TrimSpace(geminiRouteToken.ReplaceAllString(s, " "))
+}
+
+// buildGeminiRequest는 Ollama 메시지 목록을 Gemini 요청 형식으로 매핑한다.
+// system 역할은 systemInstruction으로, assistant 역할은 model 역할로 변환하며,
+// 호스트 라우팅 토큰([gemini]/[cloud])은 본문에서 제거한다.
+func buildGeminiRequest(systemPrompt string, messages []Message) GeminiRequest {
+	systemPrompt = stripRouteTokens(systemPrompt)
 	contents := make([]GeminiContent, 0, len(messages))
 	for _, msg := range messages {
 		// system 역할은 systemInstruction으로 넘기므로 제외
 		if msg.Role == "system" {
 			if systemPrompt == "" {
-				systemPrompt = msg.Content
+				systemPrompt = stripRouteTokens(msg.Content)
 			}
 			continue
 		}
@@ -65,7 +89,7 @@ func CallGeminiAPI(ctx context.Context, systemPrompt string, messages []Message)
 		}
 		contents = append(contents, GeminiContent{
 			Role:  role,
-			Parts: []GeminiPart{{Text: msg.Content}},
+			Parts: []GeminiPart{{Text: stripRouteTokens(msg.Content)}},
 		})
 	}
 
@@ -76,13 +100,25 @@ func CallGeminiAPI(ctx context.Context, systemPrompt string, messages []Message)
 			Parts: []GeminiPart{{Text: systemPrompt}},
 		}
 	}
+	return req
+}
+
+// CallGeminiAPI는 환경변수 GEMINI_API_KEY로 Gemini generateContent API를 직접 호출합니다.
+// 모델명은 GEMINI_MODEL 환경변수로 재정의할 수 있습니다(기본값: gemini-1.5-flash).
+func CallGeminiAPI(ctx context.Context, systemPrompt string, messages []Message) (string, error) {
+	apiKey := os.Getenv("GEMINI_API_KEY")
+	if apiKey == "" {
+		return "", fmt.Errorf("GEMINI_API_KEY 환경변수가 설정되지 않았습니다")
+	}
+
+	req := buildGeminiRequest(systemPrompt, messages)
 
 	payload, err := json.Marshal(req)
 	if err != nil {
 		return "", apperrors.New(apperrors.KindInternal, "gemini.Call", "Gemini 요청 JSON 변환 실패", err)
 	}
 
-	url := "https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=" + apiKey
+	url := geminiEndpoint(geminiModel()) + "?key=" + apiKey
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(payload))
 	if err != nil {
 		return "", apperrors.New(apperrors.KindInternal, "gemini.Call", "Gemini HTTP 요청 생성 실패", err)

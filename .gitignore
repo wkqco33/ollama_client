@@ -1,5 +1,8 @@
 build/
 
+# AI 에디터 산출물
+.antigravitycli/
+
 # Created by https://www.toptal.com/developers/gitignore/api/go,linux,macos,visualstudiocode,windows
 # Edit at https://www.toptal.com/developers/gitignore?templates=go,linux,macos,visualstudiocode,windows
 
