@@ -108,7 +108,7 @@ func buildGeminiRequest(systemPrompt string, messages []Message) GeminiRequest {
 func CallGeminiAPI(ctx context.Context, systemPrompt string, messages []Message) (string, error) {
 	apiKey := os.Getenv("GEMINI_API_KEY")
 	if apiKey == "" {
-		return "", fmt.Errorf("GEMINI_API_KEY 환경변수가 설정되지 않았습니다")
+		return "", apperrors.New(apperrors.KindConfig, "gemini.Call", "GEMINI_API_KEY 환경변수가 설정되지 않았습니다", nil)
 	}
 
 	req := buildGeminiRequest(systemPrompt, messages)

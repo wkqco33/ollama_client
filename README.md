@@ -7,6 +7,7 @@ Ollama로 서비스하는 sLLM을 로컬에서 다루기 위한 Go 기반 CLI �
 
 - **채팅** — 스트리밍 단발성 및 인터랙티브 REPL
 - **파이프 필터** — stdin 텍스트를 LLM으로 변환해 stdout으로 출력 (코드 설명·리뷰용 내장 프리셋 포함)
+- **문서/이미지 분석** — 이미지·PDF·텍스트 파일을 읽고 요약·분석 (PDF 텍스트 추출, 이미지 멀티모달)
 - **셸 명령어 생성** — 자연어 설명으로 실행 가능한 셸 명령어 생성
 - **커밋 메시지 생성** — git diff 분석 후 커밋 메시지 자동 작성
 - **파일 변환** — 파일 내용을 LLM으로 변환해 덮어쓰기
@@ -24,14 +25,14 @@ Ollama로 서비스하는 sLLM을 로컬에서 다루기 위한 Go 기반 CLI �
 ## 설치
 
 ```bash
-make install              # /usr/local/bin 에 설치
-make install PREFIX="$HOME/.local"   # 경로 지정
+task install                    # $HOME/.local/bin 에 설치
+task install PREFIX="/usr/local"   # 경로 지정
 ```
 
 바이너리를 직접 빌드하려면:
 
 ```bash
-make build   # ./build/ollac
+task build   # ./build/ollac
 ```
 
 ## 빠른 시작
@@ -117,6 +118,30 @@ git diff | ollac pipe --preset review "focus on security"   # 집중 영역은 i
 | `--preset <이름>` | 프리셋을 시스템 프롬프트로 사용 (내장: `explain`, `review`) |
 | `--system <text>` | 시스템 프롬프트 오버라이드 |
 | `--file <경로>` | 처리할 파일 (PDF/이미지/텍스트) |
+| `--format json` | 응답을 JSON 형식으로 반환하도록 지시 |
+| `--schema <경로>` | JSON Schema로 출력 형식을 강제 |
+
+---
+
+### `analyze` — 이미지/PDF/텍스트 분석
+
+파일 하나를 읽어 요약·분석한다. 파일 종류를 자동 감지해 PDF는 텍스트를 추출하고(`pdftotext` 필요), 이미지는 base64로 인코딩해 멀티모달 모델로 전달한다. instruction을 생략하면 기본 요약·분석을 수행한다.
+
+```bash
+ollac analyze report.pdf                       # 기본: 요약 + 핵심 분석
+ollac analyze report.pdf "재무 위험만 짚어줘"
+ollac analyze chart.png "이 그래프가 보여주는 추세는?"   # 멀티모달 모델 필요 (예: llava)
+ollac analyze report.pdf --format json --schema schema.json
+```
+
+> PDF 텍스트 추출에는 `pdftotext`(poppler-utils)가 필요하다. 설치: `apt install poppler-utils` 또는 `brew install poppler`.
+
+옵션:
+
+| 플래그 | 설명 |
+|--------|------|
+| `--preset <이름>` | 프리셋을 시스템 프롬프트로 사용 (내장: `explain`, `review`) |
+| `--system <text>` | 시스템 프롬프트 오버라이드 |
 | `--format json` | 응답을 JSON 형식으로 반환하도록 지시 |
 | `--schema <경로>` | JSON Schema로 출력 형식을 강제 |
 

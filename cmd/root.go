@@ -62,6 +62,7 @@ func newRootCmd() *cobra.Command {
 
 	cmd.AddCommand(newChatCmd())
 	cmd.AddCommand(newPipeCmd())
+	cmd.AddCommand(newAnalyzeCmd())
 	cmd.AddCommand(newGenCmd())
 	cmd.AddCommand(newCommitCmd())
 	cmd.AddCommand(newRewriteCmd())

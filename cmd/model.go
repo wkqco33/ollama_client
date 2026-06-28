@@ -7,6 +7,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"ollama_client/internal/app"
+	"ollama_client/internal/apperrors"
 	"ollama_client/internal/ollama"
 )
 
@@ -67,13 +68,14 @@ func newModelBenchmarkCmd() *cobra.Command {
 				targetModel = args[0]
 			}
 			if targetModel == "" {
-				return fmt.Errorf("벤치마크할 모델 이름이 지정되지 않았습니다. 설정 파일에 모델을 정의하거나 인자로 전달하세요")
+				return apperrors.New(apperrors.KindUsage, "cmd.model.bench",
+					"벤치마크할 모델 이름이 지정되지 않았습니다. 설정 파일에 모델을 정의하거나 인자로 전달하세요", nil)
 			}
 
 			// 모델 생존 확인
 			models, err := client.ListModels(cmd.Context())
 			if err != nil {
-				return fmt.Errorf("Ollama 모델 목록을 가져오지 못했습니다: %w", err)
+				return apperrors.New(apperrors.KindModel, "cmd.model.bench", "Ollama 모델 목록을 가져오지 못했습니다", err)
 			}
 			found := false
 			for _, m := range models {
@@ -83,7 +85,8 @@ func newModelBenchmarkCmd() *cobra.Command {
 				}
 			}
 			if !found {
-				return fmt.Errorf("로컬 Ollama에 '%s' 모델이 존재하지 않습니다. 'ollama pull %s'를 먼저 수행하세요", targetModel, targetModel)
+				return apperrors.New(apperrors.KindModel, "cmd.model.bench",
+					fmt.Sprintf("로컬 Ollama에 '%s' 모델이 존재하지 않습니다. 'ollama pull %s'를 먼저 수행하세요", targetModel, targetModel), nil)
 			}
 
 			prompts := []struct {

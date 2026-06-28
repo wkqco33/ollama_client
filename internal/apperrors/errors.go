@@ -64,7 +64,9 @@ func UserMessage(err error, debug bool) string {
 		return appErr.Message
 	}
 
-	return "알 수 없는 오류가 발생했습니다"
+	// apperrors로 감싸지 않은 에러(cobra의 unknown command/flag 등)는
+	// 원본 메시지를 그대로 노출해 사용자가 원인과 해결법을 알 수 있게 한다.
+	return err.Error()
 }
 
 func IsKind(err error, kind Kind) bool {

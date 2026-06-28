@@ -27,6 +27,33 @@ func composeInput(label, body, instruction string) string {
 	return fmt.Sprintf("%s:\n%s\n\nInstruction: %s", label, body, instruction)
 }
 
+// buildFileMessage는 파일 종류를 감지해 user 메시지를 구성한다.
+// PDF→텍스트 추출, 이미지→base64 멀티모달, 그 외→텍스트로 처리한다.
+func buildFileMessage(ctx context.Context, terminal *ui.Terminal, filePath, instruction string) (ollama.Message, error) {
+	switch media.DetectFileKind(filePath) {
+	case "pdf":
+		terminal.StartStatus("PDF 텍스트 추출 중")
+		text, err := media.ExtractPDFText(ctx, filePath)
+		terminal.StopStatus()
+		if err != nil {
+			return ollama.Message{}, apperrors.New(apperrors.KindIO, "cmd.media", err.Error(), err)
+		}
+		return ollama.Message{Role: "user", Content: composeInput("Document", text, instruction)}, nil
+	case "image":
+		b64, err := media.EncodeImageBase64(filePath)
+		if err != nil {
+			return ollama.Message{}, apperrors.New(apperrors.KindIO, "cmd.media", err.Error(), err)
+		}
+		return ollama.Message{Role: "user", Content: instruction, Images: []string{b64}}, nil
+	default:
+		data, err := os.ReadFile(filePath)
+		if err != nil {
+			return ollama.Message{}, apperrors.New(apperrors.KindIO, "cmd.media", "파일을 읽지 못했습니다", err)
+		}
+		return ollama.Message{Role: "user", Content: composeInput("Text", strings.TrimSpace(string(data)), instruction)}, nil
+	}
+}
+
 func newPipeCmd() *cobra.Command {
 	var systemPrompt string
 	var preset string
@@ -95,27 +122,9 @@ func newPipeCmd() *cobra.Command {
 			// 파일 종류에 따라 user 메시지 구성
 			var userMsg ollama.Message
 			if filePath != "" {
-				switch media.DetectFileKind(filePath) {
-				case "pdf":
-					terminal.StartStatus("PDF 텍스트 추출 중")
-					text, err := media.ExtractPDFText(ctx, filePath)
-					terminal.StopStatus()
-					if err != nil {
-						return apperrors.New(apperrors.KindIO, "cmd.pipe", err.Error(), err)
-					}
-					userMsg = ollama.Message{Role: "user", Content: composeInput("Document", text, instruction)}
-				case "image":
-					b64, err := media.EncodeImageBase64(filePath)
-					if err != nil {
-						return apperrors.New(apperrors.KindIO, "cmd.pipe", err.Error(), err)
-					}
-					userMsg = ollama.Message{Role: "user", Content: instruction, Images: []string{b64}}
-				default:
-					data, err := os.ReadFile(filePath)
-					if err != nil {
-						return apperrors.New(apperrors.KindIO, "cmd.pipe", "파일을 읽지 못했습니다", err)
-					}
-					userMsg = ollama.Message{Role: "user", Content: composeInput("Text", strings.TrimSpace(string(data)), instruction)}
+				userMsg, err = buildFileMessage(ctx, terminal, filePath, instruction)
+				if err != nil {
+					return err
 				}
 			} else {
 				inputData, err := io.ReadAll(cmd.InOrStdin())

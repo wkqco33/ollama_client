@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"ollama_client/internal/app"
+	"ollama_client/internal/apperrors"
 	"ollama_client/internal/modelprofile"
 	"ollama_client/internal/tools"
 )
@@ -36,7 +37,8 @@ func slashApplyProfile(name string, runtime *app.Runtime) error {
 		}
 	}
 	if !valid {
-		return fmt.Errorf("유효하지 않은 프로파일: '%s'. 가능한 값: %s", name, strings.Join(validProfiles, ", "))
+		return apperrors.New(apperrors.KindUsage, "cmd.slash.profile",
+			fmt.Sprintf("유효하지 않은 프로파일: '%s'. 가능한 값: %s", name, strings.Join(validProfiles, ", ")), nil)
 	}
 	runtime.Config.ModelProfile = name
 	runtime.Config, _ = modelprofile.Apply(runtime.Config)
