@@ -14,15 +14,45 @@ import (
 	"ollama_client/internal/ui"
 )
 
-const commitSystemPrompt = `You are a git commit message generator. Given a git diff, write a concise commit message.
+func getCommitSystemPrompt(lang string) string {
+	var langName string
+	var examples string
+
+	switch strings.ToLower(lang) {
+	case "en", "english":
+		langName = "English"
+		examples = `"Add user authentication", "Fix null pointer in parser"`
+	case "ko", "korean", "":
+		langName = "Korean"
+		examples = `"사용자 인증 추가", "파서의 널 포인터 에러 수정"`
+	default:
+		langName = lang
+		examples = ""
+	}
+
+	prompt := fmt.Sprintf(`You are a git commit message generator. Given a git diff, write a concise commit message in %s.
 Rules:
-- First line: imperative mood, max 72 characters (e.g., "Add user authentication", "Fix null pointer in parser")
+- Write the commit message in %s.`, langName, langName)
+
+	if examples != "" {
+		prompt += fmt.Sprintf(`
+- First line: concise summary, max 72 characters (e.g., %s)`, examples)
+	} else {
+		prompt += `
+- First line: concise summary, max 72 characters`
+	}
+
+	prompt += `
 - No period at the end of the first line
 - If more context is needed, add a blank line followed by a short body (2-3 lines max)
 - Output ONLY the commit message, nothing else — no markdown, no explanation`
 
+	return prompt
+}
+
 func newCommitCmd() *cobra.Command {
 	var doCommit bool
+	var lang string
 
 	cmd := &cobra.Command{
 		Use:   "commit",
@@ -66,7 +96,7 @@ func newCommitCmd() *cobra.Command {
 			ctx, cancel := context.WithTimeout(cmd.Context(), runtime.Config.Timeout())
 			defer cancel()
 
-			sysPrompt := prependAgentMD(runtime.AgentSystemPrompt, commitSystemPrompt)
+			sysPrompt := prependAgentMD(runtime.AgentSystemPrompt, getCommitSystemPrompt(lang))
 			content, _, err := generateText(ctx, client, terminal, runtime.Config.Model, sysPrompt, diff, "커밋 메시지 생성 중")
 			if err != nil {
 				return err
@@ -96,5 +126,6 @@ func newCommitCmd() *cobra.Command {
 	}
 
 	cmd.Flags().BoolVar(&doCommit, "commit", false, "생성된 메시지로 git commit을 실행합니다 (확인 후)")
+	cmd.Flags().StringVarP(&lang, "lang", "l", "ko", "커밋 메시지 언어 (ko, en 등)")
 	return cmd
 }
