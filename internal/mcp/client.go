@@ -54,9 +54,9 @@ type Cache struct {
 
 // mcpClient 는 stdio/SSE 트랜스포트 공통 인터페이스.
 type mcpClient interface {
-	Initialize() error
-	ListTools() ([]ToolInfo, error)
-	CallTool(name string, args map[string]any) (string, error)
+	Initialize(ctx context.Context) error
+	ListTools(ctx context.Context) ([]ToolInfo, error)
+	CallTool(ctx context.Context, name string, args map[string]any) (string, error)
 	Close() error
 }
 
@@ -153,7 +153,7 @@ func (m *Manager) ListTools(ctx context.Context, serverName string) ([]ToolInfo,
 		return nil, err
 	}
 
-	toolsList, err := client.ListTools()
+	toolsList, err := client.ListTools(ctx)
 	if err != nil {
 		m.invalidate(serverName)
 		return nil, err
@@ -172,7 +172,7 @@ func (m *Manager) CallTool(ctx context.Context, serverName, toolName string, arg
 	if err != nil {
 		return "", err
 	}
-	content, err := client.CallTool(toolName, args)
+	content, err := client.CallTool(ctx, toolName, args)
 	if err != nil {
 		m.invalidate(serverName)
 	}
@@ -239,7 +239,7 @@ func (m *Manager) Health(ctx context.Context, serverName string) error {
 	if err != nil {
 		return err
 	}
-	_, err = client.ListTools()
+	_, err = client.ListTools(ctx)
 	if err != nil {
 		m.invalidate(serverName)
 	}
@@ -335,7 +335,7 @@ func (c *stdioClient) Close() error {
 	return nil
 }
 
-func (c *stdioClient) Initialize() error {
+func (c *stdioClient) Initialize(ctx context.Context) error {
 	params := map[string]any{
 		"protocolVersion": "2025-03-26",
 		"clientInfo": map[string]any{
@@ -344,17 +344,17 @@ func (c *stdioClient) Initialize() error {
 		},
 		"capabilities": map[string]any{},
 	}
-	if _, err := c.request("initialize", params); err != nil {
+	if _, err := c.request(ctx, "initialize", params); err != nil {
 		return err
 	}
 	_, err := c.notify("notifications/initialized", map[string]any{})
 	return err
 }
 
-func (c *stdioClient) ListTools() ([]ToolInfo, error) {
+func (c *stdioClient) ListTools(ctx context.Context) ([]ToolInfo, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	result, err := c.request("tools/list", map[string]any{})
+	result, err := c.request(ctx, "tools/list", map[string]any{})
 	if err != nil {
 		return nil, err
 	}
@@ -367,10 +367,10 @@ func (c *stdioClient) ListTools() ([]ToolInfo, error) {
 	return payload.Tools, nil
 }
 
-func (c *stdioClient) CallTool(name string, args map[string]any) (string, error) {
+func (c *stdioClient) CallTool(ctx context.Context, name string, args map[string]any) (string, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	result, err := c.request("tools/call", map[string]any{
+	result, err := c.request(ctx, "tools/call", map[string]any{
 		"name":      name,
 		"arguments": args,
 	})
@@ -380,7 +380,12 @@ func (c *stdioClient) CallTool(name string, args map[string]any) (string, error)
 	return extractToolContent(result)
 }
 
-func (c *stdioClient) request(method string, params any) (json.RawMessage, error) {
+func (c *stdioClient) request(ctx context.Context, method string, params any) (json.RawMessage, error) {
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	default:
+	}
 	id := c.requests.Add(1)
 	req := rpcRequest{
 		JSONRPC: "2.0",
@@ -390,6 +395,11 @@ func (c *stdioClient) request(method string, params any) (json.RawMessage, error
 	}
 	if err := c.send(req); err != nil {
 		return nil, err
+	}
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	default:
 	}
 	resp, err := c.read()
 	if err != nil {
@@ -472,6 +482,7 @@ type sseClient struct {
 	pending    map[int64]chan rpcResponse
 	ctx        context.Context
 	cancel     context.CancelFunc
+	headers    map[string]string
 }
 
 func newSSEClient(ctx context.Context, server config.MCPServerConfig, logger *slog.Logger) (*sseClient, error) {
@@ -488,6 +499,7 @@ func newSSEClient(ctx context.Context, server config.MCPServerConfig, logger *sl
 		pending:    map[int64]chan rpcResponse{},
 		ctx:        sseCtx,
 		cancel:     cancel,
+		headers:    server.Headers,
 	}
 
 	endpointCh := make(chan string, 1)
@@ -511,7 +523,11 @@ func newSSEClient(ctx context.Context, server config.MCPServerConfig, logger *sl
 
 // readSSE 는 SSE 스트림을 읽어 endpoint 이벤트와 message 이벤트를 처리하는 고루틴.
 func (c *sseClient) readSSE(endpointCh chan<- string, initErrCh chan<- error) {
-	req, err := http.NewRequestWithContext(c.ctx, http.MethodGet, c.baseURL+"/sse", nil)
+	url := c.baseURL
+	if !strings.HasSuffix(strings.ToLower(url), "/sse") {
+		url = url + "/sse"
+	}
+	req, err := http.NewRequestWithContext(c.ctx, http.MethodGet, url, nil)
 	if err != nil {
 		if initErrCh != nil {
 			initErrCh <- err
@@ -520,6 +536,10 @@ func (c *sseClient) readSSE(endpointCh chan<- string, initErrCh chan<- error) {
 	}
 	req.Header.Set("Accept", "text/event-stream")
 	req.Header.Set("Cache-Control", "no-cache")
+
+	for k, v := range c.headers {
+		req.Header.Set(k, v)
+	}
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
@@ -623,7 +643,7 @@ func (c *sseClient) resolveURL(ref string) string {
 	return base.ResolveReference(rel).String()
 }
 
-func (c *sseClient) request(method string, params any) (json.RawMessage, error) {
+func (c *sseClient) request(ctx context.Context, method string, params any) (json.RawMessage, error) {
 	id := c.requests.Add(1)
 	ch := make(chan rpcResponse, 1)
 
@@ -645,7 +665,7 @@ func (c *sseClient) request(method string, params any) (json.RawMessage, error) 
 		return nil, apperrors.New(apperrors.KindInternal, "mcp.sseClient.request", "요청 직렬화 실패", err)
 	}
 
-	httpReq, err := http.NewRequestWithContext(c.ctx, http.MethodPost, c.postURL, bytes.NewReader(body))
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.postURL, bytes.NewReader(body))
 	if err != nil {
 		c.pendingMu.Lock()
 		delete(c.pending, id)
@@ -653,6 +673,10 @@ func (c *sseClient) request(method string, params any) (json.RawMessage, error) 
 		return nil, apperrors.New(apperrors.KindIO, "mcp.sseClient.request", "HTTP 요청 생성 실패", err)
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
+
+	for k, v := range c.headers {
+		httpReq.Header.Set(k, v)
+	}
 
 	httpResp, err := c.httpClient.Do(httpReq)
 	if err != nil {
@@ -669,12 +693,17 @@ func (c *sseClient) request(method string, params any) (json.RawMessage, error) 
 			return nil, apperrors.New(apperrors.KindTool, "mcp.sseClient.request", "MCP 오류: "+resp.Error.Message, nil)
 		}
 		return resp.Result, nil
+	case <-ctx.Done():
+		c.pendingMu.Lock()
+		delete(c.pending, id)
+		c.pendingMu.Unlock()
+		return nil, apperrors.New(apperrors.KindIO, "mcp.sseClient.request", "호출 컨텍스트가 만료되었습니다", ctx.Err())
 	case <-c.ctx.Done():
 		return nil, apperrors.New(apperrors.KindIO, "mcp.sseClient.request", "요청이 취소됐습니다", nil)
 	}
 }
 
-func (c *sseClient) Initialize() error {
+func (c *sseClient) Initialize(ctx context.Context) error {
 	params := map[string]any{
 		"protocolVersion": "2024-11-05",
 		"clientInfo": map[string]any{
@@ -683,7 +712,7 @@ func (c *sseClient) Initialize() error {
 		},
 		"capabilities": map[string]any{},
 	}
-	if _, err := c.request("initialize", params); err != nil {
+	if _, err := c.request(ctx, "initialize", params); err != nil {
 		return err
 	}
 	// notifications/initialized 는 응답 없는 알림이므로 별도 POST
@@ -693,7 +722,7 @@ func (c *sseClient) Initialize() error {
 		Params:  map[string]any{},
 	}
 	body, _ := json.Marshal(notif)
-	httpReq, err := http.NewRequestWithContext(c.ctx, http.MethodPost, c.postURL, bytes.NewReader(body))
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.postURL, bytes.NewReader(body))
 	if err != nil {
 		return nil
 	}
@@ -706,8 +735,8 @@ func (c *sseClient) Initialize() error {
 	return nil
 }
 
-func (c *sseClient) ListTools() ([]ToolInfo, error) {
-	result, err := c.request("tools/list", map[string]any{})
+func (c *sseClient) ListTools(ctx context.Context) ([]ToolInfo, error) {
+	result, err := c.request(ctx, "tools/list", map[string]any{})
 	if err != nil {
 		return nil, err
 	}
@@ -720,8 +749,8 @@ func (c *sseClient) ListTools() ([]ToolInfo, error) {
 	return payload.Tools, nil
 }
 
-func (c *sseClient) CallTool(name string, args map[string]any) (string, error) {
-	result, err := c.request("tools/call", map[string]any{
+func (c *sseClient) CallTool(ctx context.Context, name string, args map[string]any) (string, error) {
+	result, err := c.request(ctx, "tools/call", map[string]any{
 		"name":      name,
 		"arguments": args,
 	})
@@ -811,7 +840,7 @@ func (m *Manager) getClient(ctx context.Context, serverName string) (mcpClient, 
 	if err != nil {
 		return nil, err
 	}
-	if err := c.Initialize(); err != nil {
+	if err := c.Initialize(ctx); err != nil {
 		_ = c.Close()
 		return nil, err
 	}

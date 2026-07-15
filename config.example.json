@@ -1,0 +1,63 @@
+{
+  "host": "http://127.0.0.1:11434",
+  "model": "llama3.2",
+  "model_profile": "auto",
+  "debug": false,
+  "request_timeout_seconds": 120,
+  "max_steps": 6,
+  "context_char_budget": 12000,
+  "tool_max_output_bytes": 12000,
+  "shell_enabled": true,
+  "shell_policy": "allow",
+  "http_policy": "allow",
+  "mcp_policy": "allow",
+  "allowed_tools": [],
+  "blocked_shell_patterns": [
+    "rm -rf /",
+    "mkfs",
+    "dd if="
+  ],
+  "work_dir_sandbox": true,
+  "allowed_http_domains": [],
+  "tool_aliases": {
+    "read_file": "file_read",
+    "run_shell": "shell_run",
+    "write_file": "file_write"
+  },
+  "rag_index_path": "~/.config/ollama-client/rag-index.json",
+  "session_dir": "~/.config/ollama-client/sessions",
+  "prompt_template_dir": "~/.config/ollama-client/prompts",
+  "prompt_profile": "default",
+  "mcp_servers": {
+    "docs-stdio": {
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-filesystem", "."],
+      "env": {
+        "NODE_ENV": "production"
+      },
+      "priority": 1,
+      "transport": "stdio"
+    },
+    "docs-sse": {
+      "url": "https://api-mcp.wkqcosoft.cloud/sse",
+      "headers": {
+        "Authorization": "Bearer YOUR_TOKEN_HERE"
+      },
+      "transport": "sse"
+    }
+  },
+  "think": false,
+  "model_options": {
+    "temperature": 0.8,
+    "top_k": 40,
+    "top_p": 0.9,
+    "num_ctx": 2048,
+    "num_predict": 1024
+  },
+  "max_tools_in_prompt": 8,
+  "memory_recent_limit": 20,
+  "disable_rag": false,
+  "json_schema_enabled": false,
+  "presets": {},
+  "rag_embedding_model": "nomic-embed-text"
+}

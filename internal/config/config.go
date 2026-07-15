@@ -22,6 +22,7 @@ type MCPServerConfig struct {
 	Priority  int               `json:"priority,omitempty"`
 	URL       string            `json:"url,omitempty"`
 	Transport string            `json:"transport,omitempty"`
+	Headers   map[string]string `json:"headers,omitempty"`
 }
 
 type Config struct {
