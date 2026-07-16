@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"ollama_client/internal/prompt"
 	"ollama_client/internal/rag"
@@ -91,6 +92,7 @@ func (m *Manager) hasToolResult() bool {
 func (m *Manager) BuildAnswerPrompt(userPrompt, draft string) string {
 	var header strings.Builder
 	header.WriteString("너는 로컬 CLI 어시스턴트다.\n")
+	header.WriteString(fmt.Sprintf("현재 일시: %s\n", time.Now().Format("2006-01-02 15:04:05 Monday")))
 	header.WriteString("아래 메모리와 도구 결과를 바탕으로 최종 답변만 작성한다.\n")
 	header.WriteString("추측하지 말고, 확인된 근거 중심으로 한국어로 간결하게 답한다.\n\n")
 	if m.summary != "" {
@@ -130,6 +132,7 @@ func (m *Manager) BuildAnswerPrompt(userPrompt, draft string) string {
 func (m *Manager) buildFixed(userPrompt string, specs []tools.Spec, evidence []rag.Match, prompts prompt.Set) string {
 	var b strings.Builder
 	b.WriteString("너는 로컬 CLI 에이전트다.\n")
+	b.WriteString(fmt.Sprintf("현재 일시: %s\n", time.Now().Format("2006-01-02 15:04:05 Monday")))
 	if prompts.OrchestratorRules != "" {
 		b.WriteString(prompts.OrchestratorRules)
 		b.WriteString("\n\n")
@@ -170,11 +173,14 @@ func (m *Manager) buildFixed(userPrompt string, specs []tools.Spec, evidence []r
 	return b.String()
 }
 
-// fitEntries는 remaining budget 내에서 최신 entries를 최대한 포함해 반환한다.
-// 오래된 것부터 포기하고 최신 맥락을 우선 보존한다.
 func (m *Manager) fitEntries(remaining int) []Entry {
-	if remaining <= 0 || len(m.entries) == 0 {
+	if len(m.entries) == 0 {
 		return nil
+	}
+	// 도구 설명 등으로 인해 예산이 초과하더라도 최근 도구 실행 결과 등 핵심 맥락이
+	// 완전히 버려져 무한 루프에 빠지는 것을 방지하기 위해 최소 3000자의 여유를 보장합니다.
+	if remaining < 3000 {
+		remaining = 3000
 	}
 	result := make([]Entry, 0, len(m.entries))
 	for i := len(m.entries) - 1; i >= 0; i-- {

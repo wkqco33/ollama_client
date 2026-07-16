@@ -3,18 +3,18 @@ version: '3'
 vars:
   APP_NAME: ollac
   BUILD_DIR: build
-  BIN_PATH: '{{.BUILD_DIR}}/{{.APP_NAME}}'
+  EXE_EXT: '{{if eq OS "windows"}}.exe{{end}}'
+  BIN_PATH: '{{.BUILD_DIR}}/{{.APP_NAME}}{{.EXE_EXT}}'
 
   PREFIX: '{{.PREFIX | default (printf "%s/.local" .HOME)}}'
   BINDIR: '{{.BINDIR | default (printf "%s/bin" .PREFIX)}}'
   DESTDIR: '{{.DESTDIR | default ""}}'
-  INSTALL_PATH: '{{.DESTDIR}}{{.BINDIR}}/{{.APP_NAME}}'
+  INSTALL_PATH: '{{.DESTDIR}}{{.BINDIR}}/{{.APP_NAME}}{{.EXE_EXT}}'
 
   VERSION: '{{.VERSION | default "0.1.0"}}'
   COMMIT:
     sh: git rev-parse --short HEAD 2>/dev/null || echo dev
-  DATE:
-    sh: date -u +"%Y-%m-%dT%H:%M:%SZ"
+  DATE: '{{dateInZone "2006-01-02T15:04:05Z" now "UTC"}}'
 
   LDFLAGS: >-
     -X 'ollama_client/internal/buildinfo.Version={{.VERSION}}'
@@ -58,6 +58,7 @@ tasks:
 
   install:
     desc: 바이너리 설치
+    platforms: [linux, darwin]
     deps: [build]
     cmds:
       - install -d "{{.DESTDIR}}{{.BINDIR}}"
@@ -66,6 +67,7 @@ tasks:
 
   uninstall:
     desc: 설치된 바이너리 삭제
+    platforms: [linux, darwin]
     cmds:
       - rm -f "{{.INSTALL_PATH}}"
       - echo "삭제 완료':' {{.INSTALL_PATH}}"
@@ -92,6 +94,7 @@ tasks:
 
   dist:
     desc: 릴리스용 압축 파일 생성
+    platforms: [linux, darwin]
     deps: [release]
     cmds:
       - mkdir -p {{.BUILD_DIR}}/dist
@@ -112,7 +115,7 @@ tasks:
       - |
         {
           echo "# Release Notes ({{.VERSION}})"
-          echo "Date: $(date -u +'%Y-%m-%d')"
+          echo "Date: {{dateInZone "2006-01-02" now "UTC"}}"
           echo ""
           echo "## Changes"
           git log --pretty=format:"* %s" -n 20
