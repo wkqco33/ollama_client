@@ -19,6 +19,9 @@ import (
 type Client struct {
 	baseURL    string
 	httpClient *http.Client
+	// pullClient는 장시간 실행되는 모델 pull에 사용되며 기본적으로 타임아웃이 없다.
+	// NewClient가 기본값을 만들지만, 테스트에서는 교체해 목 서버로 검증할 수 있다.
+	pullClient *http.Client
 	logger     *slog.Logger
 }
 
@@ -80,13 +83,17 @@ type ChatResponse struct {
 }
 
 func NewClient(baseURL string, timeout time.Duration, logger *slog.Logger) *Client {
-	return &Client{
+	c := &Client{
 		baseURL: strings.TrimRight(baseURL, "/"),
 		httpClient: &http.Client{
 			Timeout: timeout,
 		},
 		logger: logger,
 	}
+	// pull은 장시간 실행되므로 타임아웃 없는 별도 클라이언트 사용.
+	// 기본값은 httpClient와 동일한 전송(transport)을 공유한다.
+	c.pullClient = &http.Client{Transport: c.httpClient.Transport}
+	return c
 }
 
 func (c *Client) ChatStream(ctx context.Context, req ChatRequest, onChunk func(ChatStreamResponse) error) error {
@@ -195,9 +202,7 @@ func (c *Client) PullModel(ctx context.Context, name string, onProgress func(Pul
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 
-	// pull은 장시간 실행되므로 타임아웃 없는 별도 클라이언트 사용
-	pullClient := &http.Client{}
-	resp, err := pullClient.Do(httpReq)
+	resp, err := c.pullClient.Do(httpReq)
 	if err != nil {
 		return apperrors.New(apperrors.KindModel, "ollama.PullModel", "Ollama 서버 호출에 실패했습니다", err)
 	}

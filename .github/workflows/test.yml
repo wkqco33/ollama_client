@@ -1,0 +1,46 @@
+name: Test
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+# 읽기 권한만으로 충분 (최소 권한 원칙)
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: go test (race + coverage)
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - uses: actions/setup-go@0aaccfd150d50ccaeb58ebd88d36e91967a5f35b # v5
+        with:
+          # go.mod 지시어(go 1.26.3)를 충족하는 안정 버전
+          go-version: "1.26"
+          cache: false
+
+      - name: 빌드 검증
+        run: go build ./...
+
+      - name: 정적 분석
+        run: go vet ./...
+
+      - name: 테스트 (race 감지 + 커버리지)
+        run: go test -race ./... -coverprofile=coverage.out
+
+      - name: 커버리지 리포트
+        run: go tool cover -func=coverage.out
+
+      - name: 커버리지 게이트
+        run: |
+          COVERAGE=$(go tool cover -func=coverage.out | tail -1 | awk '{print $3}' | tr -d '%')
+          THRESHOLD=25
+          echo "Total coverage: ${COVERAGE}% (threshold ${THRESHOLD}%)"
+          if awk -v c="${COVERAGE}" -v t="${THRESHOLD}" 'BEGIN { exit !(c < t) }'; then
+            echo "❌ 커버리지 ${COVERAGE}%가 임계값 ${THRESHOLD}% 미만입니다."
+            exit 1
+          fi

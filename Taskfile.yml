@@ -1,15 +1,15 @@
-version: '3'
+version: "3"
 
 vars:
   APP_NAME: ollac
   BUILD_DIR: build
   EXE_EXT: '{{if eq OS "windows"}}.exe{{end}}'
-  BIN_PATH: '{{.BUILD_DIR}}/{{.APP_NAME}}{{.EXE_EXT}}'
+  BIN_PATH: "{{.BUILD_DIR}}/{{.APP_NAME}}{{.EXE_EXT}}"
 
   PREFIX: '{{.PREFIX | default (printf "%s/.local" .HOME)}}'
   BINDIR: '{{.BINDIR | default (printf "%s/bin" .PREFIX)}}'
   DESTDIR: '{{.DESTDIR | default ""}}'
-  INSTALL_PATH: '{{.DESTDIR}}{{.BINDIR}}/{{.APP_NAME}}{{.EXE_EXT}}'
+  INSTALL_PATH: "{{.DESTDIR}}{{.BINDIR}}/{{.APP_NAME}}{{.EXE_EXT}}"
 
   VERSION: '{{.VERSION | default "0.1.0"}}'
   COMMIT:
@@ -47,9 +47,28 @@ tasks:
       - rm -rf {{.BUILD_DIR}}
 
   test:
-    desc: 테스트 실행
+    desc: 테스트 실행 (race 감지 포함)
     cmds:
-      - go test ./...
+      - go test -race ./...
+
+  test-cover:
+    desc: 커버리지 리포트 및 임계값 게이트 실행
+    cmds:
+      - go test ./... -coverprofile=coverage.out
+      - go tool cover -func=coverage.out
+      - task: test-cover-gate
+
+  test-cover-gate:
+    desc: 전체 커버리지가 임계값 미만이면 실패
+    cmds:
+      - |
+        COVERAGE=$(go tool cover -func=coverage.out | tail -1 | awk '{print $3}' | tr -d '%')
+        THRESHOLD=25
+        echo "Total coverage: ${COVERAGE}% (threshold ${THRESHOLD}%)"
+        if awk -v c="${COVERAGE}" -v t="${THRESHOLD}" 'BEGIN { exit !(c < t) }'; then
+          echo "❌ 커버리지 ${COVERAGE}%가 임계값 ${THRESHOLD}% 미만입니다."
+          exit 1
+        fi
 
   fmt:
     desc: gofmt 적용

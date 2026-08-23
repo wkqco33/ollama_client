@@ -232,3 +232,51 @@ func TestCallGeminiAPI_EmptyCandidates(t *testing.T) {
 		t.Fatalf("빈 candidates에 대해 오류를 기대했으나: %v", err)
 	}
 }
+
+func TestPullModel_StreamsProgress(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/pull" {
+			t.Errorf("path = %q, want /api/pull", r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"status":"pulling","completed":1,"total":10}
+{"status":"pulling","completed":5,"total":10}
+{"status":"success"}
+`)
+	}))
+	defer srv.Close()
+
+	c := newTestClient()
+	c.baseURL = srv.URL
+	c.pullClient = srv.Client() // 목 서버로 요청 보내도록 교체
+
+	var got []PullProgress
+	if err := c.PullModel(context.Background(), "llama3.2", func(p PullProgress) {
+		got = append(got, p)
+	}); err != nil {
+		t.Fatalf("PullModel() error = %v", err)
+	}
+	if len(got) != 3 {
+		t.Fatalf("onProgress 호출 횟수 = %d, want 3", len(got))
+	}
+	if got[len(got)-1].Status != "success" {
+		t.Errorf("마지막 상태 = %q, want success", got[len(got)-1].Status)
+	}
+}
+
+func TestPullModel_HTTPError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		io.WriteString(w, "bad request")
+	}))
+	defer srv.Close()
+
+	c := newTestClient()
+	c.baseURL = srv.URL
+	c.pullClient = srv.Client()
+
+	err := c.PullModel(context.Background(), "llama3.2", nil)
+	if err == nil || !strings.Contains(err.Error(), "오류") {
+		t.Fatalf("HTTP 오류 시 오류를 기대했으나: %v", err)
+	}
+}
