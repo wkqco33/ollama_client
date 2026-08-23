@@ -5,7 +5,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/spf13/cobra"
+	"github.com/wkqco33/wcli"
 
 	"ollama_client/internal/app"
 	"ollama_client/internal/apperrors"
@@ -29,7 +29,7 @@ var rootState = &rootOptions{}
 
 func Execute() int {
 	cmd := newRootCmd()
-	if err := cmd.Execute(); err != nil {
+	if err := cmd.Execute(os.Args[1:]); err != nil {
 		fmt.Fprintln(os.Stderr, apperrors.UserMessage(err, rootState.Debug))
 		return apperrors.ExitCode(err)
 	}
@@ -37,28 +37,25 @@ func Execute() int {
 	return 0
 }
 
-func newRootCmd() *cobra.Command {
-	cmd := &cobra.Command{
+func newRootCmd() *wcli.Command {
+	cmd := &wcli.Command{
 		Use:           "ollama-client",
 		Short:         "sLLM 친화형 Ollama CLI 클라이언트",
 		SilenceErrors: true,
-		SilenceUsage:  true,
-		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
-			return initializeRuntime(cmd)
-		},
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			return cmd.Help()
-		},
 	}
 
-	cmd.PersistentFlags().StringVar(&rootState.ConfigPath, "config", "", "설정 파일 경로")
-	cmd.PersistentFlags().BoolVar(&rootState.Debug, "debug", false, "디버그 로그 활성화")
-	cmd.PersistentFlags().StringVar(&rootState.Host, "host", "", "Ollama 서버 주소")
-	cmd.PersistentFlags().StringVar(&rootState.Model, "model", "", "기본 모델 이름")
-	cmd.PersistentFlags().BoolVar(&rootState.ShowTrace, "show-trace", false, "호스트 요약 trace를 stderr에 출력")
-	cmd.PersistentFlags().BoolVar(&rootState.ShowTrace, "show-thinking", false, "show-trace와 동일")
-	cmd.PersistentFlags().BoolVar(&rootState.Think, "think", false, "thinking 모드 활성화")
-	cmd.PersistentFlags().BoolVar(&rootState.NoThink, "no-think", false, "thinking 모드 비활성화")
+	cmd.PersistentPreRun = func(ctx *wcli.Context) error {
+		return initializeRuntime(ctx, cmd)
+	}
+
+	cmd.PersistentFlags().StringVar(&rootState.ConfigPath, "config", "", "", "설정 파일 경로")
+	cmd.PersistentFlags().BoolVar(&rootState.Debug, "debug", "", false, "디버그 로그 활성화")
+	cmd.PersistentFlags().StringVar(&rootState.Host, "host", "", "", "Ollama 서버 주소")
+	cmd.PersistentFlags().StringVar(&rootState.Model, "model", "", "", "기본 모델 이름")
+	cmd.PersistentFlags().BoolVar(&rootState.ShowTrace, "show-trace", "", false, "호스트 요약 trace를 stderr에 출력")
+	cmd.PersistentFlags().BoolVar(&rootState.ShowTrace, "show-thinking", "", false, "show-trace와 동일")
+	cmd.PersistentFlags().BoolVar(&rootState.Think, "think", "", false, "thinking 모드 활성화")
+	cmd.PersistentFlags().BoolVar(&rootState.NoThink, "no-think", "", false, "thinking 모드 비활성화")
 
 	cmd.AddCommand(newChatCmd())
 	cmd.AddCommand(newPipeCmd())
@@ -80,33 +77,32 @@ func newRootCmd() *cobra.Command {
 	return cmd
 }
 
-func initializeRuntime(cmd *cobra.Command) error {
+func initializeRuntime(ctx *wcli.Context, cmd *wcli.Command) error {
 	cfg, err := config.Load(rootState.ConfigPath)
 	if err != nil {
 		return err
 	}
 
-	flags := cmd.Flags()
-	if flags.Changed("debug") {
+	if cmd.FlagsChanged("debug") {
 		cfg.Debug = rootState.Debug
 	}
-	if flags.Changed("host") {
+	if cmd.FlagsChanged("host") {
 		cfg.Host = rootState.Host
 	}
-	if flags.Changed("model") {
+	if cmd.FlagsChanged("model") {
 		cfg.Model = rootState.Model
 	}
-	if flags.Changed("think") {
+	if cmd.FlagsChanged("think") {
 		t := true
 		cfg.Think = &t
 	}
-	if flags.Changed("no-think") {
+	if cmd.FlagsChanged("no-think") {
 		f := false
 		cfg.Think = &f
 	}
 	cfg, appliedProfile := modelprofile.Apply(cfg)
 	if appliedProfile == "small" && cfg.Model != "" {
-		fmt.Fprintf(cmd.ErrOrStderr(),
+		fmt.Fprintf(errWriter(ctx),
 			"[small 모델] '%s' 감지: MaxSteps=%d, budget=%d, RAG 비활성화, temperature=%.1f\n",
 			cfg.Model, cfg.MaxSteps, cfg.ContextCharBudget, smallTemp(cfg.ModelOptions),
 		)
@@ -144,7 +140,7 @@ func initializeRuntime(cmd *cobra.Command) error {
 		"agent_md", agentSystemPrompt != "",
 	)
 
-	cmd.SetContext(app.WithRuntime(cmd.Context(), runtime))
+	ctx.Context = withWriters(app.WithRuntime(ctx.Context, runtime), os.Stdout, os.Stderr)
 	return nil
 }
 
@@ -157,12 +153,12 @@ func smallTemp(opts map[string]any) float64 {
 	return 0
 }
 
-func newVersionCmd() *cobra.Command {
-	return &cobra.Command{
+func newVersionCmd() *wcli.Command {
+	return &wcli.Command{
 		Use:   "version",
 		Short: "버전 정보를 출력합니다",
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			_, err := fmt.Fprintf(cmd.OutOrStdout(), "version=%s commit=%s date=%s\n", buildinfo.Version, buildinfo.Commit, buildinfo.Date)
+		Run: func(ctx *wcli.Context) error {
+			_, err := fmt.Fprintf(outWriter(ctx), "version=%s commit=%s date=%s\n", buildinfo.Version, buildinfo.Commit, buildinfo.Date)
 			return err
 		},
 	}

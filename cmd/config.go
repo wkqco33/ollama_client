@@ -6,7 +6,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/spf13/cobra"
+	"github.com/wkqco33/wcli"
 
 	"ollama_client/internal/app"
 	"ollama_client/internal/apperrors"
@@ -16,8 +16,8 @@ import (
 	"ollama_client/internal/ui"
 )
 
-func newConfigCmd() *cobra.Command {
-	cmd := &cobra.Command{
+func newConfigCmd() *wcli.Command {
+	cmd := &wcli.Command{
 		Use:   "config",
 		Short: "설정 파일을 조회하거나 생성합니다",
 	}
@@ -30,8 +30,8 @@ func newConfigCmd() *cobra.Command {
 	return cmd
 }
 
-func newConfigSetCmd() *cobra.Command {
-	cmd := &cobra.Command{
+func newConfigSetCmd() *wcli.Command {
+	cmd := &wcli.Command{
 		Use:   "set",
 		Short: "설정 값을 업데이트합니다",
 	}
@@ -42,13 +42,16 @@ func newConfigSetCmd() *cobra.Command {
 
 var validProfiles = []string{"auto", "manual", "small", "gemma", "qwen", "llama3", "deepseek"}
 
-func newConfigSetProfileCmd() *cobra.Command {
-	return &cobra.Command{
+func newConfigSetProfileCmd() *wcli.Command {
+	return &wcli.Command{
 		Use:   "profile <name>",
 		Short: "모델 프로파일을 설정합니다 (auto|manual|small|gemma|qwen|llama3|deepseek)",
-		Args:  cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			name := args[0]
+		Run: func(ctx *wcli.Context) error {
+			if len(ctx.Args) != 1 {
+				return apperrors.New(apperrors.KindUsage, "cmd.configSetProfile",
+					"설정할 프로파일 이름을 지정하세요 (auto|manual|small|gemma|qwen|llama3|deepseek)", nil)
+			}
+			name := ctx.Args[0]
 			valid := false
 			for _, p := range validProfiles {
 				if p == name {
@@ -60,7 +63,7 @@ func newConfigSetProfileCmd() *cobra.Command {
 				return apperrors.New(apperrors.KindUsage, "cmd.configSetProfile",
 					fmt.Sprintf("유효하지 않은 프로파일: '%s'. 가능한 값: auto, manual, small, gemma, qwen, llama3, deepseek", name), nil)
 			}
-			runtime, err := app.RuntimeFromContext(cmd.Context())
+			runtime, err := app.RuntimeFromContext(ctx.Context)
 			if err != nil {
 				return err
 			}
@@ -68,7 +71,7 @@ func newConfigSetProfileCmd() *cobra.Command {
 			if err := runtime.Config.Save(true); err != nil {
 				return err
 			}
-			_, err = fmt.Fprintf(cmd.OutOrStdout(), "모델 프로파일이 '%s'로 설정됐습니다: %s\n", name, runtime.Config.Path)
+			_, err = fmt.Fprintf(outWriter(ctx), "모델 프로파일이 '%s'로 설정됐습니다: %s\n", name, runtime.Config.Path)
 			if err != nil {
 				return apperrors.New(apperrors.KindIO, "cmd.configSetProfile", "결과를 출력하지 못했습니다", err)
 			}
@@ -77,23 +80,26 @@ func newConfigSetProfileCmd() *cobra.Command {
 	}
 }
 
-func newConfigSetModelCmd() *cobra.Command {
-	return &cobra.Command{
+func newConfigSetModelCmd() *wcli.Command {
+	return &wcli.Command{
 		Use:   "model [name]",
 		Short: "기본 모델을 설정합니다. 인자 없이 실행하면 설치된 모델 목록에서 선택합니다",
-		Args:  cobra.MaximumNArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			runtime, err := app.RuntimeFromContext(cmd.Context())
+		Run: func(ctx *wcli.Context) error {
+			if len(ctx.Args) > 1 {
+				return apperrors.New(apperrors.KindUsage, "cmd.configSetModel", "모델 이름은 최대 1개만 지정할 수 있습니다", nil)
+			}
+
+			runtime, err := app.RuntimeFromContext(ctx.Context)
 			if err != nil {
 				return err
 			}
 
 			var modelName string
-			if len(args) == 1 {
-				modelName = args[0]
+			if len(ctx.Args) == 1 {
+				modelName = ctx.Args[0]
 			} else {
 				client := newOllamaClient(runtime)
-				models, err := client.ListModels(cmd.Context())
+				models, err := client.ListModels(ctx.Context)
 				if err != nil {
 					return err
 				}
@@ -104,7 +110,7 @@ func newConfigSetModelCmd() *cobra.Command {
 				for i, m := range models {
 					names[i] = fmt.Sprintf("%-36s %s", m.Name, formatBytes(m.Size))
 				}
-				terminal := ui.NewTerminal(cmd.OutOrStdout(), cmd.ErrOrStderr(), true)
+				terminal := ui.NewTerminal(outWriter(ctx), errWriter(ctx), true)
 				idx, err := terminal.SelectFromList("기본 모델 선택", names)
 				if err != nil {
 					return err
@@ -116,7 +122,7 @@ func newConfigSetModelCmd() *cobra.Command {
 			if err := runtime.Config.Save(true); err != nil {
 				return err
 			}
-			_, err = fmt.Fprintf(cmd.OutOrStdout(), "기본 모델이 '%s'로 설정됐습니다: %s\n", modelName, runtime.Config.Path)
+			_, err = fmt.Fprintf(outWriter(ctx), "기본 모델이 '%s'로 설정됐습니다: %s\n", modelName, runtime.Config.Path)
 			if err != nil {
 				return apperrors.New(apperrors.KindIO, "cmd.configSetModel", "결과를 출력하지 못했습니다", err)
 			}
@@ -125,15 +131,15 @@ func newConfigSetModelCmd() *cobra.Command {
 	}
 }
 
-func newConfigInitCmd() *cobra.Command {
+func newConfigInitCmd() *wcli.Command {
 	var force bool
 	var withExamples bool
 
-	cmd := &cobra.Command{
+	cmd := &wcli.Command{
 		Use:   "init",
 		Short: "기본 설정 파일을 생성합니다",
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			runtime, err := app.RuntimeFromContext(cmd.Context())
+		Run: func(ctx *wcli.Context) error {
+			runtime, err := app.RuntimeFromContext(ctx.Context)
 			if err != nil {
 				return err
 			}
@@ -147,7 +153,7 @@ func newConfigInitCmd() *cobra.Command {
 				}
 			}
 
-			_, err = fmt.Fprintf(cmd.OutOrStdout(), "설정 파일을 생성했습니다: %s\n", runtime.Config.Path)
+			_, err = fmt.Fprintf(outWriter(ctx), "설정 파일을 생성했습니다: %s\n", runtime.Config.Path)
 			if err != nil {
 				return apperrors.New(apperrors.KindIO, "cmd.configInit", "결과를 출력하지 못했습니다", err)
 			}
@@ -155,17 +161,17 @@ func newConfigInitCmd() *cobra.Command {
 		},
 	}
 
-	cmd.Flags().BoolVar(&force, "force", false, "기존 설정 파일을 덮어씁니다")
-	cmd.Flags().BoolVar(&withExamples, "with-examples", false, "예제 프롬프트와 벤치마크 파일을 함께 생성합니다")
+	cmd.Flags().BoolVar(&force, "force", "", false, "기존 설정 파일을 덮어씁니다")
+	cmd.Flags().BoolVar(&withExamples, "with-examples", "", false, "예제 프롬프트와 벤치마크 파일을 함께 생성합니다")
 	return cmd
 }
 
-func newConfigShowCmd() *cobra.Command {
-	return &cobra.Command{
+func newConfigShowCmd() *wcli.Command {
+	return &wcli.Command{
 		Use:   "show",
 		Short: "현재 설정을 출력합니다",
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			runtime, err := app.RuntimeFromContext(cmd.Context())
+		Run: func(ctx *wcli.Context) error {
+			runtime, err := app.RuntimeFromContext(ctx.Context)
 			if err != nil {
 				return err
 			}
@@ -175,7 +181,7 @@ func newConfigShowCmd() *cobra.Command {
 				return apperrors.New(apperrors.KindInternal, "cmd.configShow", "설정을 직렬화하지 못했습니다", err)
 			}
 
-			if _, err := fmt.Fprintf(cmd.OutOrStdout(), "path: %s\n%s\n", runtime.Config.Path, payload); err != nil {
+			if _, err := fmt.Fprintf(outWriter(ctx), "path: %s\n%s\n", runtime.Config.Path, payload); err != nil {
 				return apperrors.New(apperrors.KindIO, "cmd.configShow", "결과를 출력하지 못했습니다", err)
 			}
 
@@ -184,14 +190,14 @@ func newConfigShowCmd() *cobra.Command {
 	}
 }
 
-func newConfigProfileCmd() *cobra.Command {
+func newConfigProfileCmd() *wcli.Command {
 	var model string
 
-	cmd := &cobra.Command{
+	cmd := &wcli.Command{
 		Use:   "profile",
 		Short: "모델 프로파일 적용 결과를 출력합니다",
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			runtime, err := app.RuntimeFromContext(cmd.Context())
+		Run: func(ctx *wcli.Context) error {
+			runtime, err := app.RuntimeFromContext(ctx.Context)
 			if err != nil {
 				return err
 			}
@@ -207,11 +213,11 @@ func newConfigProfileCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			_, err = fmt.Fprintln(cmd.OutOrStdout(), string(payload))
+			_, err = fmt.Fprintln(outWriter(ctx), string(payload))
 			return err
 		},
 	}
-	cmd.Flags().StringVar(&model, "model", "", "프로파일을 확인할 모델 이름")
+	cmd.Flags().StringVar(&model, "model", "", "", "프로파일을 확인할 모델 이름")
 	return cmd
 }
 

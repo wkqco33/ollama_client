@@ -4,10 +4,11 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"strings"
 
-	"github.com/spf13/cobra"
+	"github.com/wkqco33/wcli"
 
 	"ollama_client/internal/app"
 	"ollama_client/internal/apperrors"
@@ -50,19 +51,23 @@ Rules:
 	return prompt
 }
 
-func newCommitCmd() *cobra.Command {
+func newCommitCmd() *wcli.Command {
 	var doCommit bool
 	var lang string
 
-	cmd := &cobra.Command{
+	cmd := &wcli.Command{
 		Use:   "commit",
 		Short: "git diff를 분석해 커밋 메시지를 생성합니다",
-		Example: `  ollama-client commit               # git diff --staged 자동 실행
+		Long: `사용 예:
+  ollama-client commit               # git diff --staged 자동 실행
   git diff HEAD~1 | ollama-client commit   # 파이프로 diff 전달
   ollama-client commit --commit      # 생성된 메시지로 git commit 실행`,
-		Args: cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, args []string) error {
-			runtime, err := app.RuntimeFromContext(cmd.Context())
+		Run: func(ctx *wcli.Context) error {
+			if len(ctx.Args) != 0 {
+				return apperrors.New(apperrors.KindUsage, "cmd.commit", "commit 명령어는 인자를 받지 않습니다", nil)
+			}
+
+			runtime, err := app.RuntimeFromContext(ctx.Context)
 			if err != nil {
 				return err
 			}
@@ -70,11 +75,11 @@ func newCommitCmd() *cobra.Command {
 				return err
 			}
 
-			terminal := ui.NewTerminal(cmd.OutOrStdout(), cmd.ErrOrStderr(), !runtime.Config.Debug)
+			terminal := ui.NewTerminal(outWriter(ctx), errWriter(ctx), !runtime.Config.Debug)
 
 			var diff string
-			if isPiped(cmd.InOrStdin()) {
-				data, err := io.ReadAll(cmd.InOrStdin())
+			if isPiped(os.Stdin) {
+				data, err := io.ReadAll(os.Stdin)
 				if err != nil {
 					return apperrors.New(apperrors.KindIO, "cmd.commit", "stdin을 읽지 못했습니다", err)
 				}
@@ -93,18 +98,18 @@ func newCommitCmd() *cobra.Command {
 
 			client := newOllamaClient(runtime)
 
-			ctx, cancel := context.WithTimeout(cmd.Context(), runtime.Config.Timeout())
+			ctxTimeout, cancel := context.WithTimeout(ctx.Context, runtime.Config.Timeout())
 			defer cancel()
 
 			sysPrompt := prependAgentMD(runtime.AgentSystemPrompt, getCommitSystemPrompt(lang))
-			content, _, err := generateText(ctx, client, terminal, runtime.Config.Model, sysPrompt, diff, "커밋 메시지 생성 중")
+			content, _, err := generateText(ctxTimeout, client, terminal, runtime.Config.Model, sysPrompt, diff, "커밋 메시지 생성 중")
 			if err != nil {
 				return err
 			}
 
 			message := stripCodeFence(strings.TrimSpace(content))
 
-			fmt.Fprintln(cmd.OutOrStdout(), message)
+			fmt.Fprintln(outWriter(ctx), message)
 
 			if !doCommit {
 				return nil
@@ -119,13 +124,13 @@ func newCommitCmd() *cobra.Command {
 			}
 
 			commitCmd := exec.Command("git", "commit", "-m", message)
-			commitCmd.Stdout = cmd.OutOrStdout()
-			commitCmd.Stderr = cmd.ErrOrStderr()
+			commitCmd.Stdout = outWriter(ctx)
+			commitCmd.Stderr = errWriter(ctx)
 			return commitCmd.Run()
 		},
 	}
 
-	cmd.Flags().BoolVar(&doCommit, "commit", false, "생성된 메시지로 git commit을 실행합니다 (확인 후)")
-	cmd.Flags().StringVarP(&lang, "lang", "l", "ko", "커밋 메시지 언어 (ko, en 등)")
+	cmd.Flags().BoolVar(&doCommit, "commit", "", false, "생성된 메시지로 git commit을 실행합니다 (확인 후)")
+	cmd.Flags().StringVar(&lang, "lang", "l", "ko", "커밋 메시지 언어 (ko, en 등)")
 	return cmd
 }

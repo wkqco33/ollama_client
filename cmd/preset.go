@@ -5,7 +5,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/spf13/cobra"
+	"github.com/wkqco33/wcli"
 
 	"ollama_client/internal/app"
 	"ollama_client/internal/apperrors"
@@ -19,8 +19,8 @@ func previewPrompt(s string) string {
 	return s
 }
 
-func newPresetCmd() *cobra.Command {
-	cmd := &cobra.Command{
+func newPresetCmd() *wcli.Command {
+	cmd := &wcli.Command{
 		Use:   "preset",
 		Short: "pipe에서 재사용할 시스템 프롬프트 프리셋을 관리합니다 (내장: explain, review)",
 	}
@@ -31,17 +31,19 @@ func newPresetCmd() *cobra.Command {
 	return cmd
 }
 
-func newPresetListCmd() *cobra.Command {
-	return &cobra.Command{
+func newPresetListCmd() *wcli.Command {
+	return &wcli.Command{
 		Use:   "list",
 		Short: "저장된 프리셋 목록을 출력합니다",
-		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, args []string) error {
-			runtime, err := app.RuntimeFromContext(cmd.Context())
+		Run: func(ctx *wcli.Context) error {
+			if err := requireNoArgs(ctx, "preset list 명령어는 인자를 받지 않습니다"); err != nil {
+				return err
+			}
+			runtime, err := app.RuntimeFromContext(ctx.Context)
 			if err != nil {
 				return err
 			}
-			out := cmd.OutOrStdout()
+			out := outWriter(ctx)
 			presets := runtime.Config.Presets
 
 			// 내장 프리셋 (사용자 프리셋이 같은 이름으로 오버라이드하면 [user]로 표시)
@@ -74,20 +76,23 @@ func newPresetListCmd() *cobra.Command {
 	}
 }
 
-func newPresetSaveCmd() *cobra.Command {
-	return &cobra.Command{
+func newPresetSaveCmd() *wcli.Command {
+	return &wcli.Command{
 		Use:   "save <name> <system-prompt>",
 		Short: "시스템 프롬프트를 프리셋으로 저장합니다",
-		Example: `  ollama-client preset save log-analyzer "You are a log analysis expert. Identify errors and their root causes."
+		Long: `사용 예:
+  ollama-client preset save log-analyzer "You are a log analysis expert. Identify errors and their root causes."
   ollama-client preset save translator "Translate the text to Korean. Output only the translation."`,
-		Args: cobra.MinimumNArgs(2),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			runtime, err := app.RuntimeFromContext(cmd.Context())
+		Run: func(ctx *wcli.Context) error {
+			if len(ctx.Args) < 2 {
+				return apperrors.New(apperrors.KindUsage, "cmd.presetSave", "프리셋 이름과 시스템 프롬프트를 입력하세요 (예: preset save <name> <prompt>)", nil)
+			}
+			runtime, err := app.RuntimeFromContext(ctx.Context)
 			if err != nil {
 				return err
 			}
-			name := args[0]
-			prompt := strings.TrimSpace(strings.Join(args[1:], " "))
+			name := ctx.Args[0]
+			prompt := strings.TrimSpace(strings.Join(ctx.Args[1:], " "))
 			if prompt == "" {
 				return apperrors.New(apperrors.KindUsage, "cmd.presetSave", "프롬프트가 비어 있습니다", nil)
 			}
@@ -95,45 +100,49 @@ func newPresetSaveCmd() *cobra.Command {
 			if err := runtime.Config.Save(true); err != nil {
 				return err
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "프리셋 '%s'을 저장했습니다.\n", name)
+			fmt.Fprintf(outWriter(ctx), "프리셋 '%s'을 저장했습니다.\n", name)
 			return nil
 		},
 	}
 }
 
-func newPresetShowCmd() *cobra.Command {
-	return &cobra.Command{
+func newPresetShowCmd() *wcli.Command {
+	return &wcli.Command{
 		Use:   "show <name>",
 		Short: "프리셋의 시스템 프롬프트 전체를 출력합니다",
-		Args:  cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			runtime, err := app.RuntimeFromContext(cmd.Context())
+		Run: func(ctx *wcli.Context) error {
+			if err := requireExactArgs(ctx, 1, "프리셋 이름을 지정하세요 (예: preset show <name>)"); err != nil {
+				return err
+			}
+			runtime, err := app.RuntimeFromContext(ctx.Context)
 			if err != nil {
 				return err
 			}
-			name := args[0]
+			name := ctx.Args[0]
 			prompt, ok := resolvePreset(runtime.Config, name)
 			if !ok {
 				return apperrors.New(apperrors.KindUsage, "cmd.presetShow",
 					fmt.Sprintf("프리셋 '%s'을 찾지 못했습니다", name), nil)
 			}
-			fmt.Fprintln(cmd.OutOrStdout(), prompt)
+			fmt.Fprintln(outWriter(ctx), prompt)
 			return nil
 		},
 	}
 }
 
-func newPresetDeleteCmd() *cobra.Command {
-	return &cobra.Command{
+func newPresetDeleteCmd() *wcli.Command {
+	return &wcli.Command{
 		Use:   "delete <name>",
 		Short: "프리셋을 삭제합니다",
-		Args:  cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			runtime, err := app.RuntimeFromContext(cmd.Context())
+		Run: func(ctx *wcli.Context) error {
+			if err := requireExactArgs(ctx, 1, "삭제할 프리셋 이름을 지정하세요 (예: preset delete <name>)"); err != nil {
+				return err
+			}
+			runtime, err := app.RuntimeFromContext(ctx.Context)
 			if err != nil {
 				return err
 			}
-			name := args[0]
+			name := ctx.Args[0]
 			if _, ok := runtime.Config.Presets[name]; !ok {
 				return apperrors.New(apperrors.KindUsage, "cmd.presetDelete",
 					fmt.Sprintf("프리셋 '%s'을 찾지 못했습니다", name), nil)
@@ -142,7 +151,7 @@ func newPresetDeleteCmd() *cobra.Command {
 			if err := runtime.Config.Save(true); err != nil {
 				return err
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "프리셋 '%s'을 삭제했습니다.\n", name)
+			fmt.Fprintf(outWriter(ctx), "프리셋 '%s'을 삭제했습니다.\n", name)
 			return nil
 		},
 	}

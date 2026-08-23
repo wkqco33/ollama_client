@@ -4,15 +4,15 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/spf13/cobra"
+	"github.com/wkqco33/wcli"
 
 	"ollama_client/internal/app"
 	"ollama_client/internal/apperrors"
 	"ollama_client/internal/ollama"
 )
 
-func newModelCmd() *cobra.Command {
-	cmd := &cobra.Command{
+func newModelCmd() *wcli.Command {
+	cmd := &wcli.Command{
 		Use:   "model",
 		Short: "Ollama 모델을 관리합니다",
 	}
@@ -21,25 +21,25 @@ func newModelCmd() *cobra.Command {
 	return cmd
 }
 
-func newModelListCmd() *cobra.Command {
-	return &cobra.Command{
+func newModelListCmd() *wcli.Command {
+	return &wcli.Command{
 		Use:   "list",
 		Short: "설치된 Ollama 모델 목록을 출력합니다",
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			runtime, err := app.RuntimeFromContext(cmd.Context())
+		Run: func(ctx *wcli.Context) error {
+			runtime, err := app.RuntimeFromContext(ctx.Context)
 			if err != nil {
 				return err
 			}
 			client := newOllamaClient(runtime)
-			models, err := client.ListModels(cmd.Context())
+			models, err := client.ListModels(ctx.Context)
 			if err != nil {
 				return err
 			}
 			if len(models) == 0 {
-				_, err = fmt.Fprintln(cmd.OutOrStdout(), "설치된 모델이 없습니다.")
+				_, err = fmt.Fprintln(outWriter(ctx), "설치된 모델이 없습니다.")
 				return err
 			}
-			w := cmd.OutOrStdout()
+			w := outWriter(ctx)
 			fmt.Fprintf(w, "%-40s %8s\n", "이름", "크기")
 			fmt.Fprintf(w, "%-40s %8s\n", "----------------------------------------", "--------")
 			for _, m := range models {
@@ -50,13 +50,16 @@ func newModelListCmd() *cobra.Command {
 	}
 }
 
-func newModelBenchmarkCmd() *cobra.Command {
-	cmd := &cobra.Command{
+func newModelBenchmarkCmd() *wcli.Command {
+	cmd := &wcli.Command{
 		Use:   "benchmark [model]",
 		Short: "로컬 Ollama 모델의 추론 속도(TPS, TTFT)를 벤치마킹합니다",
-		Args:  cobra.MaximumNArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			runtime, err := app.RuntimeFromContext(cmd.Context())
+		Run: func(ctx *wcli.Context) error {
+			if len(ctx.Args) > 1 {
+				return apperrors.New(apperrors.KindUsage, "cmd.model.bench", "벤치마크할 모델은 최대 1개만 지정할 수 있습니다", nil)
+			}
+
+			runtime, err := app.RuntimeFromContext(ctx.Context)
 			if err != nil {
 				return err
 			}
@@ -64,8 +67,8 @@ func newModelBenchmarkCmd() *cobra.Command {
 
 			// 모델 지정 처리
 			targetModel := runtime.Config.Model
-			if len(args) > 0 {
-				targetModel = args[0]
+			if len(ctx.Args) > 0 {
+				targetModel = ctx.Args[0]
 			}
 			if targetModel == "" {
 				return apperrors.New(apperrors.KindUsage, "cmd.model.bench",
@@ -73,7 +76,7 @@ func newModelBenchmarkCmd() *cobra.Command {
 			}
 
 			// 모델 생존 확인
-			models, err := client.ListModels(cmd.Context())
+			models, err := client.ListModels(ctx.Context)
 			if err != nil {
 				return apperrors.New(apperrors.KindModel, "cmd.model.bench", "Ollama 모델 목록을 가져오지 못했습니다", err)
 			}
@@ -98,7 +101,7 @@ func newModelBenchmarkCmd() *cobra.Command {
 				{name: "코드 생성 능력 (File Reader)", text: "Write a Go function that reads a file line by line and counts occurrences of a target word. Do not output anything except code."},
 			}
 
-			w := cmd.OutOrStdout()
+			w := outWriter(ctx)
 			fmt.Fprintf(w, "▶ '%s' 모델 벤치마크를 시작합니다... (총 %d단계)\n\n", targetModel, len(prompts))
 
 			var totalTps float64
@@ -116,7 +119,7 @@ func newModelBenchmarkCmd() *cobra.Command {
 					Stream: false,
 				}
 
-				resp, err := client.Chat(cmd.Context(), req)
+				resp, err := client.Chat(ctx.Context, req)
 				if err != nil {
 					fmt.Fprintf(w, " ❌ 실행 실패: %v\n\n", err)
 					continue

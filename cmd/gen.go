@@ -4,10 +4,11 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"strings"
 
-	"github.com/spf13/cobra"
+	"github.com/wkqco33/wcli"
 
 	"ollama_client/internal/app"
 	"ollama_client/internal/apperrors"
@@ -19,19 +20,23 @@ Output ONLY the shell command — no explanation, no markdown code fences, no co
 If multiple commands are needed, output them on separate lines using semicolons or pipes as appropriate.
 Output nothing except the exact commands to run.`
 
-func newGenCmd() *cobra.Command {
+func newGenCmd() *wcli.Command {
 	var shell string
 	var execFlag bool
 
-	cmd := &cobra.Command{
+	cmd := &wcli.Command{
 		Use:   "gen <description>",
 		Short: "자연어 설명으로 셸 명령어를 생성합니다",
-		Example: `  ollama-client gen "find all Go files modified in the last 24 hours"
+		Long: `사용 예:
+  ollama-client gen "find all Go files modified in the last 24 hours"
   ollama-client gen "list the 5 largest files in current directory"
   ollama-client gen --exec "show disk usage grouped by top-level directory"`,
-		Args: cobra.MinimumNArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			runtime, err := app.RuntimeFromContext(cmd.Context())
+		Run: func(ctx *wcli.Context) error {
+			if len(ctx.Args) < 1 {
+				return apperrors.New(apperrors.KindUsage, "cmd.gen", "생성할 명령어 설명을 입력하세요 (예: gen \"find large files\")", nil)
+			}
+
+			runtime, err := app.RuntimeFromContext(ctx.Context)
 			if err != nil {
 				return err
 			}
@@ -39,11 +44,11 @@ func newGenCmd() *cobra.Command {
 				return err
 			}
 
-			description := strings.TrimSpace(strings.Join(args, " "))
+			description := strings.TrimSpace(strings.Join(ctx.Args, " "))
 
 			var extraCtx string
-			if isPiped(cmd.InOrStdin()) {
-				data, err := io.ReadAll(cmd.InOrStdin())
+			if isPiped(os.Stdin) {
+				data, err := io.ReadAll(os.Stdin)
 				if err != nil {
 					return apperrors.New(apperrors.KindIO, "cmd.gen", "stdin을 읽지 못했습니다", err)
 				}
@@ -56,20 +61,20 @@ func newGenCmd() *cobra.Command {
 			}
 
 			client := newOllamaClient(runtime)
-			terminal := ui.NewTerminal(cmd.OutOrStdout(), cmd.ErrOrStderr(), !runtime.Config.Debug)
+			terminal := ui.NewTerminal(outWriter(ctx), errWriter(ctx), !runtime.Config.Debug)
 
-			ctx, cancel := context.WithTimeout(cmd.Context(), runtime.Config.Timeout())
+			ctxTimeout, cancel := context.WithTimeout(ctx.Context, runtime.Config.Timeout())
 			defer cancel()
 
 			sysPrompt := prependAgentMD(runtime.AgentSystemPrompt, genSystemPrompt)
-			content, _, err := generateText(ctx, client, terminal, runtime.Config.Model, sysPrompt, userMsg, "명령어 생성 중")
+			content, _, err := generateText(ctxTimeout, client, terminal, runtime.Config.Model, sysPrompt, userMsg, "명령어 생성 중")
 			if err != nil {
 				return err
 			}
 
 			generated := stripCodeFence(strings.TrimSpace(content))
 
-			fmt.Fprintln(cmd.OutOrStdout(), generated)
+			fmt.Fprintln(outWriter(ctx), generated)
 
 			if !execFlag {
 				return nil
@@ -83,15 +88,15 @@ func newGenCmd() *cobra.Command {
 				return nil
 			}
 
-			execCmd := exec.CommandContext(ctx, shell, "-c", generated)
-			execCmd.Stdout = cmd.OutOrStdout()
-			execCmd.Stderr = cmd.ErrOrStderr()
+			execCmd := exec.CommandContext(ctxTimeout, shell, "-c", generated)
+			execCmd.Stdout = outWriter(ctx)
+			execCmd.Stderr = errWriter(ctx)
 			return execCmd.Run()
 		},
 	}
 
-	cmd.Flags().StringVar(&shell, "shell", "bash", "실행할 셸")
-	cmd.Flags().BoolVar(&execFlag, "exec", false, "생성된 명령어를 즉시 실행합니다 (확인 후)")
+	cmd.Flags().StringVar(&shell, "shell", "", "bash", "실행할 셸")
+	cmd.Flags().BoolVar(&execFlag, "exec", "", false, "생성된 명령어를 즉시 실행합니다 (확인 후)")
 	return cmd
 }
 

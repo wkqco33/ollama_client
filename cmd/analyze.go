@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/spf13/cobra"
+	"github.com/wkqco33/wcli"
 
 	"ollama_client/internal/app"
 	"ollama_client/internal/apperrors"
@@ -17,28 +17,27 @@ const defaultAnalyzeSystemPrompt = `You are a document and image analyst. Read t
 
 const defaultAnalyzeInstruction = "내용을 한국어로 요약하고 핵심을 분석해줘"
 
-func newAnalyzeCmd() *cobra.Command {
+func newAnalyzeCmd() *wcli.Command {
 	var systemPrompt string
 	var preset string
 	var format string
 	var schemaPath string
 
-	cmd := &cobra.Command{
+	cmd := &wcli.Command{
 		Use:   "analyze <file> [instruction]",
 		Short: "이미지/PDF/텍스트 파일을 읽고 요약·분석합니다",
-		Example: `  ollama-client analyze report.pdf                       # 기본: 요약 + 핵심 분석
+		Long: `사용 예:
+  ollama-client analyze report.pdf                       # 기본: 요약 + 핵심 분석
   ollama-client analyze report.pdf "재무 위험만 짚어줘"
   ollama-client analyze chart.png "이 그래프가 보여주는 추세는?"
   ollama-client analyze report.pdf --format json --schema schema.json`,
-		Args: func(cmd *cobra.Command, args []string) error {
-			if len(args) < 1 {
+		Run: func(ctx *wcli.Context) error {
+			if len(ctx.Args) < 1 {
 				return apperrors.New(apperrors.KindUsage, "cmd.analyze",
 					"분석할 파일 경로를 지정하세요 (예: analyze report.pdf)", nil)
 			}
-			return nil
-		},
-		RunE: func(cmd *cobra.Command, args []string) error {
-			runtime, err := app.RuntimeFromContext(cmd.Context())
+
+			runtime, err := app.RuntimeFromContext(ctx.Context)
 			if err != nil {
 				return err
 			}
@@ -51,8 +50,8 @@ func newAnalyzeCmd() *cobra.Command {
 				return err
 			}
 
-			filePath := args[0]
-			instruction := strings.TrimSpace(strings.Join(args[1:], " "))
+			filePath := ctx.Args[0]
+			instruction := strings.TrimSpace(strings.Join(ctx.Args[1:], " "))
 			if instruction == "" {
 				instruction = defaultAnalyzeInstruction
 			}
@@ -73,12 +72,12 @@ func newAnalyzeCmd() *cobra.Command {
 			}
 
 			client := newOllamaClient(runtime)
-			terminal := ui.NewTerminal(cmd.OutOrStdout(), cmd.ErrOrStderr(), !runtime.Config.Debug)
+			terminal := ui.NewTerminal(outWriter(ctx), errWriter(ctx), !runtime.Config.Debug)
 
-			ctx, cancel := context.WithTimeout(cmd.Context(), runtime.Config.Timeout())
+			ctxTimeout, cancel := context.WithTimeout(ctx.Context, runtime.Config.Timeout())
 			defer cancel()
 
-			userMsg, err := buildFileMessage(ctx, terminal, filePath, instruction)
+			userMsg, err := buildFileMessage(ctxTimeout, terminal, filePath, instruction)
 			if err != nil {
 				return err
 			}
@@ -86,7 +85,7 @@ func newAnalyzeCmd() *cobra.Command {
 			terminal.StartStatus("분석 중")
 			defer terminal.StopStatus()
 
-			usage, truncated, err := streamChat(ctx, client, terminal, cmd.OutOrStdout(), ollama.ChatRequest{
+			usage, truncated, err := streamChat(ctxTimeout, client, terminal, outWriter(ctx), ollama.ChatRequest{
 				Model: runtime.Config.Model,
 				Messages: []ollama.Message{
 					{Role: "system", Content: sysPrompt},
@@ -103,13 +102,13 @@ func newAnalyzeCmd() *cobra.Command {
 				terminal.WriteErrorLine("경고: 응답이 컨텍스트 한도로 잘렸습니다")
 			}
 
-			return writeUsageStats(cmd.ErrOrStderr(), usage, runtime.Config.ContextCharBudget, false)
+			return writeUsageStats(errWriter(ctx), usage, runtime.Config.ContextCharBudget, false)
 		},
 	}
 
-	cmd.Flags().StringVar(&systemPrompt, "system", "", "시스템 프롬프트 오버라이드")
-	cmd.Flags().StringVar(&preset, "preset", "", "프리셋 이름을 시스템 프롬프트로 사용 (내장: explain, review)")
-	cmd.Flags().StringVar(&format, "format", "", "응답 형식 지정 (예: json)")
-	cmd.Flags().StringVar(&schemaPath, "schema", "", "응답 형식을 강제할 JSON Schema 파일 경로")
+	cmd.Flags().StringVar(&systemPrompt, "system", "", "", "시스템 프롬프트 오버라이드")
+	cmd.Flags().StringVar(&preset, "preset", "", "", "프리셋 이름을 시스템 프롬프트로 사용 (내장: explain, review)")
+	cmd.Flags().StringVar(&format, "format", "", "", "응답 형식 지정 (예: json)")
+	cmd.Flags().StringVar(&schemaPath, "schema", "", "", "응답 형식을 강제할 JSON Schema 파일 경로")
 	return cmd
 }

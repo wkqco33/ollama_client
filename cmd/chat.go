@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/chzyer/readline"
-	"github.com/spf13/cobra"
+	"github.com/wkqco33/wcli"
 
 	"ollama_client/internal/app"
 	"ollama_client/internal/apperrors"
@@ -21,25 +21,24 @@ import (
 	"ollama_client/internal/ui"
 )
 
-func newChatCmd() *cobra.Command {
+func newChatCmd() *wcli.Command {
 	var systemPrompt string
 	var sessionID string
 	var forkSession bool
 	var format string
 	var schemaPath string
 
-	cmd := &cobra.Command{
+	cmd := &wcli.Command{
 		Use:   "chat [prompt]",
 		Short: "Ollama 모델과 스트리밍 채팅을 실행합니다",
-		Args:  cobra.ArbitraryArgs,
-		RunE: func(cmd *cobra.Command, args []string) error {
-			sessionCtx, err := prepareCommandSession(cmd, sessionID, forkSession, "chat")
+		Run: func(ctx *wcli.Context) error {
+			sessionCtx, err := prepareCommandSession(ctx, sessionID, forkSession, "chat")
 			if err != nil {
 				return err
 			}
 			runtime := sessionCtx.Runtime
 			client := newOllamaClient(runtime)
-			if err := ensureModelAvailable(cmd.Context(), client, sessionCtx.Terminal, runtime.Config.Model); err != nil {
+			if err := ensureModelAvailable(ctx.Context, client, sessionCtx.Terminal, runtime.Config.Model); err != nil {
 				return err
 			}
 			prompts := prompt.Load(runtime.Config)
@@ -67,16 +66,16 @@ func newChatCmd() *cobra.Command {
 			}
 
 			// 인자가 있거나 파이프로 입력이 들어오면 단발성 실행
-			if len(args) > 0 || isPiped(cmd.InOrStdin()) {
-				userPrompt, err := resolvePrompt(args, cmd.InOrStdin())
+			if len(ctx.Args) > 0 || isPiped(os.Stdin) {
+				userPrompt, err := resolvePrompt(ctx.Args, os.Stdin)
 				if err != nil {
 					return err
 				}
-				return runChatStep(cmd, client, sessionCtx.Terminal, sessionCtx.Store, sessionCtx.Record, &messages, userPrompt, runtime, formatVal)
+				return runChatStep(ctx, client, sessionCtx.Terminal, sessionCtx.Store, sessionCtx.Record, &messages, userPrompt, runtime, formatVal)
 			}
 
 			// 인터랙티브 REPL 모드
-			fmt.Fprintln(cmd.OutOrStdout(), "Ollama 인터랙티브 채팅 모드 (종료: exit, quit, Ctrl+C)")
+			fmt.Fprintln(outWriter(ctx), "Ollama 인터랙티브 채팅 모드 (종료: exit, quit, Ctrl+C)")
 
 			historyFile := filepath.Join(runtime.Config.SessionDir, ".chat_history")
 			rl, err := readline.NewEx(&readline.Config{
@@ -108,7 +107,7 @@ func newChatCmd() *cobra.Command {
 					parts := strings.Fields(input)
 					switch parts[0] {
 					case "/help":
-						fmt.Fprintln(cmd.OutOrStdout(), chatSlashHelp)
+						fmt.Fprintln(outWriter(ctx), chatSlashHelp)
 					case "/clear":
 						messages = messages[:0]
 						if initSysContent != "" {
@@ -136,7 +135,7 @@ func newChatCmd() *cobra.Command {
 					continue
 				}
 
-				if err := runChatStep(cmd, client, sessionCtx.Terminal, sessionCtx.Store, sessionCtx.Record, &messages, input, runtime, formatVal); err != nil {
+				if err := runChatStep(ctx, client, sessionCtx.Terminal, sessionCtx.Store, sessionCtx.Record, &messages, input, runtime, formatVal); err != nil {
 					sessionCtx.Terminal.WriteErrorLine("에러: " + err.Error())
 				}
 			}
@@ -144,22 +143,22 @@ func newChatCmd() *cobra.Command {
 		},
 	}
 
-	cmd.Flags().StringVar(&systemPrompt, "system", "", "시스템 프롬프트")
-	cmd.Flags().StringVar(&sessionID, "session", "", "이어갈 세션 ID")
-	cmd.Flags().BoolVar(&forkSession, "fork-session", false, "기존 세션을 복제해 새 세션으로 실행")
-	cmd.Flags().StringVar(&format, "format", "", "응답 형식 지정 (예: json)")
-	cmd.Flags().StringVar(&schemaPath, "schema", "", "응답 형식을 강제할 JSON Schema 파일 경로")
+	cmd.Flags().StringVar(&systemPrompt, "system", "", "", "시스템 프롬프트")
+	cmd.Flags().StringVar(&sessionID, "session", "", "", "이어갈 세션 ID")
+	cmd.Flags().BoolVar(&forkSession, "fork-session", "", false, "기존 세션을 복제해 새 세션으로 실행")
+	cmd.Flags().StringVar(&format, "format", "", "", "응답 형식 지정 (예: json)")
+	cmd.Flags().StringVar(&schemaPath, "schema", "", "", "응답 형식을 강제할 JSON Schema 파일 경로")
 	return cmd
 }
 
-func runChatStep(cmd *cobra.Command, client *ollama.Client, terminal *ui.Terminal, store *session.Store, record *session.Record, messages *[]ollama.Message, userPrompt string, runtime *app.Runtime, formatVal any) error {
+func runChatStep(ctx *wcli.Context, client *ollama.Client, terminal *ui.Terminal, store *session.Store, record *session.Record, messages *[]ollama.Message, userPrompt string, runtime *app.Runtime, formatVal any) error {
 	appendMessage(store, record, "user", "", userPrompt, nil)
 	*messages = append(*messages, ollama.Message{
 		Role:    "user",
 		Content: userPrompt,
 	})
 
-	ctx, cancel := context.WithTimeout(cmd.Context(), runtime.Config.Timeout())
+	ctxTimeout, cancel := context.WithTimeout(ctx.Context, runtime.Config.Timeout())
 	defer cancel()
 
 	runtime.Logger.Debug("chat step started", "prompt_chars", len(userPrompt))
@@ -175,7 +174,7 @@ func runChatStep(cmd *cobra.Command, client *ollama.Client, terminal *ui.Termina
 
 	trimmedMessages := prompt.TrimHistory(*messages, runtime.Config.ContextCharBudget)
 
-	err := client.ChatStream(ctx, ollama.ChatRequest{
+	err := client.ChatStream(ctxTimeout, ollama.ChatRequest{
 		Model:    runtime.Config.Model,
 		Messages: trimmedMessages,
 		Stream:   true,
@@ -220,7 +219,7 @@ func runChatStep(cmd *cobra.Command, client *ollama.Client, terminal *ui.Termina
 	}
 
 	if wroteOutput {
-		fmt.Fprintln(cmd.OutOrStdout())
+		fmt.Fprintln(outWriter(ctx))
 	}
 
 	if truncated {
@@ -228,7 +227,7 @@ func runChatStep(cmd *cobra.Command, client *ollama.Client, terminal *ui.Termina
 	}
 
 	duration := time.Since(startTime).Milliseconds()
-	if err := writeUsageStats(cmd.ErrOrStderr(), orchestrator.UsageMetrics{
+	if err := writeUsageStats(errWriter(ctx), orchestrator.UsageMetrics{
 		PromptTokens: promptTokens,
 		EvalTokens:   evalTokens,
 		TotalTokens:  promptTokens + evalTokens,

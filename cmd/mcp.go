@@ -4,14 +4,14 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/spf13/cobra"
+	"github.com/wkqco33/wcli"
 
 	"ollama_client/internal/app"
 	"ollama_client/internal/mcp"
 )
 
-func newMCPCmd() *cobra.Command {
-	cmd := &cobra.Command{
+func newMCPCmd() *wcli.Command {
+	cmd := &wcli.Command{
 		Use:   "mcp",
 		Short: "MCP 서버와 도구를 조회합니다",
 	}
@@ -21,18 +21,18 @@ func newMCPCmd() *cobra.Command {
 	return cmd
 }
 
-func newMCPListCmd() *cobra.Command {
-	return &cobra.Command{
+func newMCPListCmd() *wcli.Command {
+	return &wcli.Command{
 		Use:   "list",
 		Short: "설정된 MCP 서버 목록을 출력합니다",
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			runtime, err := app.RuntimeFromContext(cmd.Context())
+		Run: func(ctx *wcli.Context) error {
+			runtime, err := app.RuntimeFromContext(ctx.Context)
 			if err != nil {
 				return err
 			}
 			manager := mcp.NewManager(runtime.Config, runtime.Logger)
 			for _, name := range manager.ServerNames() {
-				if _, err := fmt.Fprintln(cmd.OutOrStdout(), name); err != nil {
+				if _, err := fmt.Fprintln(outWriter(ctx), name); err != nil {
 					return err
 				}
 			}
@@ -41,19 +41,19 @@ func newMCPListCmd() *cobra.Command {
 	}
 }
 
-func newMCPToolsCmd() *cobra.Command {
+func newMCPToolsCmd() *wcli.Command {
 	var server string
 
-	cmd := &cobra.Command{
+	cmd := &wcli.Command{
 		Use:   "tools",
 		Short: "MCP 서버의 도구 목록을 조회합니다",
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			runtime, err := app.RuntimeFromContext(cmd.Context())
+		Run: func(ctx *wcli.Context) error {
+			runtime, err := app.RuntimeFromContext(ctx.Context)
 			if err != nil {
 				return err
 			}
 			manager := mcp.NewManager(runtime.Config, runtime.Logger)
-			toolsList, err := manager.ListTools(cmd.Context(), server)
+			toolsList, err := manager.ListTools(ctx.Context, server)
 			if err != nil {
 				return err
 			}
@@ -61,38 +61,38 @@ func newMCPToolsCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			_, err = fmt.Fprintln(cmd.OutOrStdout(), string(payload))
+			_, err = fmt.Fprintln(outWriter(ctx), string(payload))
 			return err
 		},
 	}
 
-	cmd.Flags().StringVar(&server, "server", "", "조회할 MCP 서버 이름")
-	_ = cmd.MarkFlagRequired("server")
+	cmd.Flags().StringVar(&server, "server", "", "", "조회할 MCP 서버 이름")
+	_ = cmd.Flags().MarkRequired("server")
 	return cmd
 }
 
-func newMCPHealthCmd() *cobra.Command {
+func newMCPHealthCmd() *wcli.Command {
 	var server string
 
-	cmd := &cobra.Command{
+	cmd := &wcli.Command{
 		Use:   "health",
 		Short: "MCP 서버 연결 상태를 확인합니다",
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			runtime, err := app.RuntimeFromContext(cmd.Context())
+		Run: func(ctx *wcli.Context) error {
+			runtime, err := app.RuntimeFromContext(ctx.Context)
 			if err != nil {
 				return err
 			}
 			manager := mcp.NewManager(runtime.Config, runtime.Logger)
 			defer manager.Close()
-			if err := manager.Health(cmd.Context(), server); err != nil {
+			if err := manager.Health(ctx.Context, server); err != nil {
 				return err
 			}
-			_, err = fmt.Fprintln(cmd.OutOrStdout(), "ok")
+			_, err = fmt.Fprintln(outWriter(ctx), "ok")
 			return err
 		},
 	}
 
-	cmd.Flags().StringVar(&server, "server", "", "확인할 MCP 서버 이름")
-	_ = cmd.MarkFlagRequired("server")
+	cmd.Flags().StringVar(&server, "server", "", "", "확인할 MCP 서버 이름")
+	_ = cmd.Flags().MarkRequired("server")
 	return cmd
 }

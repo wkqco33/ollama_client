@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/spf13/cobra"
+	"github.com/wkqco33/wcli"
 
 	"ollama_client/internal/app"
 	"ollama_client/internal/apperrors"
@@ -22,8 +22,8 @@ type commandSession struct {
 	History  []session.Message
 }
 
-func prepareCommandSession(cmd *cobra.Command, sessionID string, forkSession bool, command string) (commandSession, error) {
-	runtime, err := app.RuntimeFromContext(cmd.Context())
+func prepareCommandSession(ctx *wcli.Context, sessionID string, forkSession bool, command string) (commandSession, error) {
+	runtime, err := app.RuntimeFromContext(ctx.Context)
 	if err != nil {
 		return commandSession{}, err
 	}
@@ -31,7 +31,7 @@ func prepareCommandSession(cmd *cobra.Command, sessionID string, forkSession boo
 		return commandSession{}, err
 	}
 
-	terminal := ui.NewTerminal(cmd.OutOrStdout(), cmd.ErrOrStderr(), !runtime.Config.Debug)
+	terminal := ui.NewTerminal(outWriter(ctx), errWriter(ctx), !runtime.Config.Debug)
 	store := session.NewStore(runtime.Config.SessionDir)
 	record, history, err := prepareSessionRecord(store, sessionID, forkSession, command, runtime.Config.Model, runtime.WorkDir, runtime.TraceID)
 	if err != nil {

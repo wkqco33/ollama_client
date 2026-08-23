@@ -7,7 +7,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/spf13/cobra"
+	"github.com/wkqco33/wcli"
 
 	"ollama_client/internal/app"
 	"ollama_client/internal/apperrors"
@@ -54,31 +54,30 @@ func buildFileMessage(ctx context.Context, terminal *ui.Terminal, filePath, inst
 	}
 }
 
-func newPipeCmd() *cobra.Command {
+func newPipeCmd() *wcli.Command {
 	var systemPrompt string
 	var preset string
 	var filePath string
 	var format string
 	var schemaPath string
 
-	cmd := &cobra.Command{
+	cmd := &wcli.Command{
 		Use:   "pipe [instruction]",
 		Short: "stdin 텍스트를 LLM으로 변환해 stdout으로 출력합니다",
-		Example: `  cat data.txt | ollama-client pipe "Extract timestamps to JSON"
+		Long: `사용 예:
+  cat data.txt | ollama-client pipe "Extract timestamps to JSON"
   journalctl | tail -50 | ollama-client pipe "Find the root cause of this failure"
   ollama-client pipe --file report.pdf "이 문서를 요약해줘"
   cat main.go | ollama-client pipe --preset explain      # 코드 설명 (내장 프리셋)
   git diff | ollama-client pipe --preset review "focus on security"`,
-		Args: func(cmd *cobra.Command, args []string) error {
+		Run: func(ctx *wcli.Context) error {
 			// instruction은 보통 필수지만, --preset/--system/--file 중 하나가 있으면 생략 가능
-			if len(args) >= 1 || preset != "" || systemPrompt != "" || filePath != "" {
-				return nil
+			if len(ctx.Args) < 1 && preset == "" && systemPrompt == "" && filePath == "" {
+				return apperrors.New(apperrors.KindUsage, "cmd.pipe",
+					"instruction을 입력하거나 --preset/--system/--file 중 하나를 지정하세요", nil)
 			}
-			return apperrors.New(apperrors.KindUsage, "cmd.pipe",
-				"instruction을 입력하거나 --preset/--system/--file 중 하나를 지정하세요", nil)
-		},
-		RunE: func(cmd *cobra.Command, args []string) error {
-			runtime, err := app.RuntimeFromContext(cmd.Context())
+
+			runtime, err := app.RuntimeFromContext(ctx.Context)
 			if err != nil {
 				return err
 			}
@@ -86,7 +85,7 @@ func newPipeCmd() *cobra.Command {
 				return err
 			}
 
-			if filePath == "" && !isPiped(cmd.InOrStdin()) {
+			if filePath == "" && !isPiped(os.Stdin) {
 				return apperrors.New(apperrors.KindUsage, "cmd.pipe",
 					"stdin에 데이터가 없습니다. 파이프로 텍스트를 전달하거나 --file 플래그로 파일을 지정하세요", nil)
 			}
@@ -96,7 +95,7 @@ func newPipeCmd() *cobra.Command {
 				return err
 			}
 
-			instruction := strings.TrimSpace(strings.Join(args, " "))
+			instruction := strings.TrimSpace(strings.Join(ctx.Args, " "))
 
 			var sysPrompt string
 			switch {
@@ -114,20 +113,20 @@ func newPipeCmd() *cobra.Command {
 			}
 
 			client := newOllamaClient(runtime)
-			terminal := ui.NewTerminal(cmd.OutOrStdout(), cmd.ErrOrStderr(), !runtime.Config.Debug)
+			terminal := ui.NewTerminal(outWriter(ctx), errWriter(ctx), !runtime.Config.Debug)
 
-			ctx, cancel := context.WithTimeout(cmd.Context(), runtime.Config.Timeout())
+			ctxTimeout, cancel := context.WithTimeout(ctx.Context, runtime.Config.Timeout())
 			defer cancel()
 
 			// 파일 종류에 따라 user 메시지 구성
 			var userMsg ollama.Message
 			if filePath != "" {
-				userMsg, err = buildFileMessage(ctx, terminal, filePath, instruction)
+				userMsg, err = buildFileMessage(ctxTimeout, terminal, filePath, instruction)
 				if err != nil {
 					return err
 				}
 			} else {
-				inputData, err := io.ReadAll(cmd.InOrStdin())
+				inputData, err := io.ReadAll(os.Stdin)
 				if err != nil {
 					return apperrors.New(apperrors.KindIO, "cmd.pipe", "stdin을 읽지 못했습니다", err)
 				}
@@ -141,7 +140,7 @@ func newPipeCmd() *cobra.Command {
 			terminal.StartStatus("처리 중")
 			defer terminal.StopStatus()
 
-			usage, truncated, err := streamChat(ctx, client, terminal, cmd.OutOrStdout(), ollama.ChatRequest{
+			usage, truncated, err := streamChat(ctxTimeout, client, terminal, outWriter(ctx), ollama.ChatRequest{
 				Model: runtime.Config.Model,
 				Messages: []ollama.Message{
 					{Role: "system", Content: sysPrompt},
@@ -158,14 +157,14 @@ func newPipeCmd() *cobra.Command {
 				terminal.WriteErrorLine("경고: 응답이 컨텍스트 한도로 잘렸습니다")
 			}
 
-			return writeUsageStats(cmd.ErrOrStderr(), usage, runtime.Config.ContextCharBudget, false)
+			return writeUsageStats(errWriter(ctx), usage, runtime.Config.ContextCharBudget, false)
 		},
 	}
 
-	cmd.Flags().StringVar(&systemPrompt, "system", "", "시스템 프롬프트 오버라이드")
-	cmd.Flags().StringVar(&preset, "preset", "", "프리셋 이름을 시스템 프롬프트로 사용 (내장: explain, review)")
-	cmd.Flags().StringVar(&filePath, "file", "", "처리할 파일 경로 (PDF, 이미지, 텍스트)")
-	cmd.Flags().StringVar(&format, "format", "", "응답 형식 지정 (예: json)")
-	cmd.Flags().StringVar(&schemaPath, "schema", "", "응답 형식을 강제할 JSON Schema 파일 경로")
+	cmd.Flags().StringVar(&systemPrompt, "system", "", "", "시스템 프롬프트 오버라이드")
+	cmd.Flags().StringVar(&preset, "preset", "", "", "프리셋 이름을 시스템 프롬프트로 사용 (내장: explain, review)")
+	cmd.Flags().StringVar(&filePath, "file", "", "", "처리할 파일 경로 (PDF, 이미지, 텍스트)")
+	cmd.Flags().StringVar(&format, "format", "", "", "응답 형식 지정 (예: json)")
+	cmd.Flags().StringVar(&schemaPath, "schema", "", "", "응답 형식을 강제할 JSON Schema 파일 경로")
 	return cmd
 }

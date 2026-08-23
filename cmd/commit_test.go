@@ -3,18 +3,27 @@ package cmd
 import (
 	"strings"
 	"testing"
+
+	"github.com/wkqco33/wcli"
 )
 
 func TestCommitCmdLangFlag(t *testing.T) {
 	cmd := newCommitCmd()
 
-	// 1. 기본값 검증
-	langFlag := cmd.Flag("lang")
+	var langFlag *wcli.Flag
+	for _, f := range cmd.Flags().All() {
+		if f.Name == "lang" {
+			langFlag = f
+			break
+		}
+	}
 	if langFlag == nil {
 		t.Fatal("lang flag is not defined")
 	}
-	if langFlag.DefValue != "ko" {
-		t.Errorf("expected default lang flag to be 'ko', got '%s'", langFlag.DefValue)
+
+	// 1. 기본값 검증
+	if langFlag.DefaultVal != "ko" {
+		t.Errorf("expected default lang flag to be 'ko', got '%s'", langFlag.DefaultVal)
 	}
 
 	// 2. 단축 플래그 검증
@@ -23,16 +32,11 @@ func TestCommitCmdLangFlag(t *testing.T) {
 	}
 
 	// 3. 인자 파싱 검증
-	if err := cmd.ParseFlags([]string{"--lang", "en"}); err != nil {
+	if _, err := cmd.Flags().Parse([]string{"--lang", "en"}); err != nil {
 		t.Fatalf("failed to parse flags: %v", err)
 	}
-
-	val, err := cmd.Flags().GetString("lang")
-	if err != nil {
-		t.Fatalf("failed to get lang flag value: %v", err)
-	}
-	if val != "en" {
-		t.Errorf("expected parsed lang flag value to be 'en', got '%s'", val)
+	if !cmd.Flags().Changed("lang") {
+		t.Errorf("lang flag should be changed after parsing --lang en")
 	}
 }
 

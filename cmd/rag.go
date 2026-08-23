@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/spf13/cobra"
+	"github.com/wkqco33/wcli"
 
 	"ollama_client/internal/app"
 	"ollama_client/internal/apperrors"
@@ -15,8 +15,8 @@ import (
 	"ollama_client/internal/ui"
 )
 
-func newRAGCmd() *cobra.Command {
-	cmd := &cobra.Command{
+func newRAGCmd() *wcli.Command {
+	cmd := &wcli.Command{
 		Use:   "rag",
 		Short: "로컬 RAG 인덱스를 관리합니다",
 	}
@@ -26,26 +26,28 @@ func newRAGCmd() *cobra.Command {
 	return cmd
 }
 
-func newRAGIndexCmd() *cobra.Command {
-	return &cobra.Command{
+func newRAGIndexCmd() *wcli.Command {
+	return &wcli.Command{
 		Use:   "index [path]",
 		Short: "작업 디렉터리 또는 지정 경로를 인덱싱합니다",
-		Args:  cobra.MaximumNArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			runtime, err := app.RuntimeFromContext(cmd.Context())
+		Run: func(ctx *wcli.Context) error {
+			if err := requireMaxArgs(ctx, 1, "인덱싱할 경로는 최대 1개만 지정할 수 있습니다"); err != nil {
+				return err
+			}
+			runtime, err := app.RuntimeFromContext(ctx.Context)
 			if err != nil {
 				return err
 			}
 			root := runtime.WorkDir
-			if len(args) > 0 {
-				root = args[0]
+			if len(ctx.Args) > 0 {
+				root = ctx.Args[0]
 			}
 
 			client := newOllamaClient(runtime)
-			terminal := ui.NewTerminal(cmd.OutOrStdout(), cmd.ErrOrStderr(), !runtime.Config.Debug)
+			terminal := ui.NewTerminal(outWriter(ctx), errWriter(ctx), !runtime.Config.Debug)
 
 			// 임베딩 모델 존재 확인 및 설치
-			if err := ensureEmbeddingModelAvailable(cmd.Context(), client, terminal, runtime.Config.RAGEmbeddingModel); err != nil {
+			if err := ensureEmbeddingModelAvailable(ctx.Context, client, terminal, runtime.Config.RAGEmbeddingModel); err != nil {
 				return err
 			}
 
@@ -53,10 +55,10 @@ func newRAGIndexCmd() *cobra.Command {
 			idx, err := rag.Load(runtime.Config.RAGIndexPath)
 			if err != nil {
 				// 로드 실패 시 새로 생성
-				idx, err = rag.Build(cmd.Context(), client, runtime.Config.RAGEmbeddingModel, root)
+				idx, err = rag.Build(ctx.Context, client, runtime.Config.RAGEmbeddingModel, root)
 			} else {
 				// 로드 성공 시 증분 업데이트
-				idx, err = rag.Update(cmd.Context(), client, runtime.Config.RAGEmbeddingModel, idx, root)
+				idx, err = rag.Update(ctx.Context, client, runtime.Config.RAGEmbeddingModel, idx, root)
 			}
 
 			if err != nil {
@@ -65,19 +67,21 @@ func newRAGIndexCmd() *cobra.Command {
 			if err := idx.Save(runtime.Config.RAGIndexPath); err != nil {
 				return err
 			}
-			_, err = fmt.Fprintf(cmd.OutOrStdout(), "RAG 인덱스를 갱신했습니다: %s (%d chunks)\n", runtime.Config.RAGIndexPath, len(idx.Chunks))
+			_, err = fmt.Fprintf(outWriter(ctx), "RAG 인덱스를 갱신했습니다: %s (%d chunks)\n", runtime.Config.RAGIndexPath, len(idx.Chunks))
 			return err
 		},
 	}
 }
 
-func newRAGSearchCmd() *cobra.Command {
-	return &cobra.Command{
+func newRAGSearchCmd() *wcli.Command {
+	return &wcli.Command{
 		Use:   "search [query]",
 		Short: "인덱스에서 질의를 검색합니다",
-		Args:  cobra.MinimumNArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			runtime, err := app.RuntimeFromContext(cmd.Context())
+		Run: func(ctx *wcli.Context) error {
+			if err := requireMinArgs(ctx, 1, "검색할 질의를 입력하세요 (예: rag search \"auth\"\")"); err != nil {
+				return err
+			}
+			runtime, err := app.RuntimeFromContext(ctx.Context)
 			if err != nil {
 				return err
 			}
@@ -87,29 +91,32 @@ func newRAGSearchCmd() *cobra.Command {
 			}
 
 			client := newOllamaClient(runtime)
-			results := idx.Search(cmd.Context(), client, runtime.Config.RAGEmbeddingModel, strings.Join(args, " "), 5)
+			results := idx.Search(ctx.Context, client, runtime.Config.RAGEmbeddingModel, strings.Join(ctx.Args, " "), 5)
 			payload, err := json.MarshalIndent(results, "", "  ")
 			if err != nil {
 				return err
 			}
-			_, err = fmt.Fprintln(cmd.OutOrStdout(), string(payload))
+			_, err = fmt.Fprintln(outWriter(ctx), string(payload))
 			return err
 		},
 	}
 }
 
-func newRAGQueryCmd() *cobra.Command {
+func newRAGQueryCmd() *wcli.Command {
 	var autoIndex bool
 	var topN int
 
-	cmd := &cobra.Command{
+	cmd := &wcli.Command{
 		Use:   "query <question>",
 		Short: "RAG 인덱스를 기반으로 질문에 답합니다",
-		Example: `  ollama-client rag query "How is the ollama client initialized?"
+		Long: `사용 예:
+  ollama-client rag query "How is the ollama client initialized?"
   ollama-client rag query --auto-index "Where is authentication handled?"`,
-		Args: cobra.MinimumNArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			runtime, err := app.RuntimeFromContext(cmd.Context())
+		Run: func(ctx *wcli.Context) error {
+			if err := requireMinArgs(ctx, 1, "질문을 입력하세요 (예: rag query \"...\")"); err != nil {
+				return err
+			}
+			runtime, err := app.RuntimeFromContext(ctx.Context)
 			if err != nil {
 				return err
 			}
@@ -117,12 +124,12 @@ func newRAGQueryCmd() *cobra.Command {
 				return err
 			}
 
-			terminal := ui.NewTerminal(cmd.OutOrStdout(), cmd.ErrOrStderr(), !runtime.Config.Debug)
-			question := strings.Join(args, " ")
+			terminal := ui.NewTerminal(outWriter(ctx), errWriter(ctx), !runtime.Config.Debug)
+			question := strings.Join(ctx.Args, " ")
 			client := newOllamaClient(runtime)
 
 			// 임베딩 모델 존재 확인 및 설치
-			if err := ensureEmbeddingModelAvailable(cmd.Context(), client, terminal, runtime.Config.RAGEmbeddingModel); err != nil {
+			if err := ensureEmbeddingModelAvailable(ctx.Context, client, terminal, runtime.Config.RAGEmbeddingModel); err != nil {
 				return err
 			}
 
@@ -133,7 +140,7 @@ func newRAGQueryCmd() *cobra.Command {
 						"RAG 인덱스를 찾지 못했습니다. --auto-index 플래그로 자동 인덱싱하거나 먼저 'rag index'를 실행하세요", err)
 				}
 				terminal.StartStatus(fmt.Sprintf("'%s' 인덱싱 중...", runtime.WorkDir))
-				idx, err = rag.Build(cmd.Context(), client, runtime.Config.RAGEmbeddingModel, runtime.WorkDir)
+				idx, err = rag.Build(ctx.Context, client, runtime.Config.RAGEmbeddingModel, runtime.WorkDir)
 				terminal.StopStatus()
 				if err != nil {
 					return err
@@ -144,7 +151,7 @@ func newRAGQueryCmd() *cobra.Command {
 				terminal.WriteErrorLine(fmt.Sprintf("인덱싱 완료: %d chunks", len(idx.Chunks)))
 			}
 
-			matches := idx.Search(cmd.Context(), client, runtime.Config.RAGEmbeddingModel, question, topN)
+			matches := idx.Search(ctx.Context, client, runtime.Config.RAGEmbeddingModel, question, topN)
 			if len(matches) == 0 {
 				terminal.WriteErrorLine("관련 문서를 찾지 못했습니다.")
 				return nil
@@ -160,14 +167,14 @@ func newRAGQueryCmd() *cobra.Command {
 			ragQuerySystem := prependAgentMD(runtime.AgentSystemPrompt, ragQueryBase)
 			userMsg := fmt.Sprintf("%s\n\n%s", question, ctxBuilder.String())
 
-			ctx, cancel := context.WithTimeout(cmd.Context(), runtime.Config.Timeout())
+			ctxTimeout, cancel := context.WithTimeout(ctx.Context, runtime.Config.Timeout())
 			defer cancel()
 
 			terminal.StartStatus("답변 생성 중")
 			defer terminal.StopStatus()
 
 			var wroteOutput bool
-			err = client.ChatStream(ctx, ollama.ChatRequest{
+			err = client.ChatStream(ctxTimeout, ollama.ChatRequest{
 				Model: runtime.Config.Model,
 				Messages: []ollama.Message{
 					{Role: "system", Content: ragQuerySystem},
@@ -189,13 +196,13 @@ func newRAGQueryCmd() *cobra.Command {
 				return err
 			}
 			if wroteOutput {
-				fmt.Fprintln(cmd.OutOrStdout())
+				fmt.Fprintln(outWriter(ctx))
 			}
 			return nil
 		},
 	}
 
-	cmd.Flags().BoolVar(&autoIndex, "auto-index", false, "인덱스가 없으면 현재 디렉터리를 자동으로 인덱싱합니다")
-	cmd.Flags().IntVar(&topN, "top", 5, "검색 결과 개수")
+	cmd.Flags().BoolVar(&autoIndex, "auto-index", "", false, "인덱스가 없으면 현재 디렉터리를 자동으로 인덱싱합니다")
+	cmd.Flags().IntVar(&topN, "top", "", 5, "검색 결과 개수")
 	return cmd
 }

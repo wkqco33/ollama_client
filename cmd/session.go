@@ -6,7 +6,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/spf13/cobra"
+	"github.com/wkqco33/wcli"
 
 	"ollama_client/internal/app"
 	"ollama_client/internal/orchestrator"
@@ -14,8 +14,8 @@ import (
 	"ollama_client/internal/ui"
 )
 
-func newSessionCmd() *cobra.Command {
-	cmd := &cobra.Command{
+func newSessionCmd() *wcli.Command {
+	cmd := &wcli.Command{
 		Use:   "session",
 		Short: "세션 기록을 조회합니다",
 	}
@@ -26,14 +26,14 @@ func newSessionCmd() *cobra.Command {
 	return cmd
 }
 
-func newSessionListCmd() *cobra.Command {
+func newSessionListCmd() *wcli.Command {
 	var limit int
 	var interactive bool
-	cmd := &cobra.Command{
+	cmd := &wcli.Command{
 		Use:   "list",
 		Short: "최근 세션 목록을 출력합니다",
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			runtime, err := app.RuntimeFromContext(cmd.Context())
+		Run: func(ctx *wcli.Context) error {
+			runtime, err := app.RuntimeFromContext(ctx.Context)
 			if err != nil {
 				return err
 			}
@@ -48,12 +48,12 @@ func newSessionListCmd() *cobra.Command {
 				if err != nil {
 					return err
 				}
-				_, err = fmt.Fprintln(cmd.OutOrStdout(), string(payload))
+				_, err = fmt.Fprintln(outWriter(ctx), string(payload))
 				return err
 			}
 
 			// 인터랙티브 모드
-			terminal := ui.NewTerminal(cmd.OutOrStdout(), cmd.ErrOrStderr(), false)
+			terminal := ui.NewTerminal(outWriter(ctx), errWriter(ctx), false)
 			displayItems := make([]string, len(items))
 			for i, item := range items {
 				displayItems[i] = fmt.Sprintf("[%s] %s (%s)", item.ID[:8], item.Command, item.UpdatedAt.Format("2006-01-02 15:04:05"))
@@ -74,27 +74,29 @@ func newSessionListCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			_, err = fmt.Fprintln(cmd.OutOrStdout(), string(payload))
+			_, err = fmt.Fprintln(outWriter(ctx), string(payload))
 			return nil
 		},
 	}
-	cmd.Flags().IntVar(&limit, "limit", 20, "출력할 세션 수")
-	cmd.Flags().BoolVarP(&interactive, "interactive", "i", false, "인터랙티브 모드로 세션 선택")
+	cmd.Flags().IntVar(&limit, "limit", "", 20, "출력할 세션 수")
+	cmd.Flags().BoolVar(&interactive, "interactive", "i", false, "인터랙티브 모드로 세션 선택")
 	return cmd
 }
 
-func newSessionShowCmd() *cobra.Command {
-	return &cobra.Command{
+func newSessionShowCmd() *wcli.Command {
+	return &wcli.Command{
 		Use:   "show [id]",
 		Short: "세션 상세 내용을 출력합니다",
-		Args:  cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			runtime, err := app.RuntimeFromContext(cmd.Context())
+		Run: func(ctx *wcli.Context) error {
+			if err := requireExactArgs(ctx, 1, "조회할 세션 ID를 지정하세요 (예: session show <id>)"); err != nil {
+				return err
+			}
+			runtime, err := app.RuntimeFromContext(ctx.Context)
 			if err != nil {
 				return err
 			}
 			store := session.NewStore(runtime.Config.SessionDir)
-			record, err := store.Load(args[0])
+			record, err := store.Load(ctx.Args[0])
 			if err != nil {
 				return err
 			}
@@ -102,22 +104,24 @@ func newSessionShowCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			_, err = fmt.Fprintln(cmd.OutOrStdout(), string(payload))
+			_, err = fmt.Fprintln(outWriter(ctx), string(payload))
 			return err
 		},
 	}
 }
 
-func newSessionForkCmd() *cobra.Command {
+func newSessionForkCmd() *wcli.Command {
 	var command string
 	var model string
 
-	cmd := &cobra.Command{
+	cmd := &wcli.Command{
 		Use:   "fork [id]",
 		Short: "기존 세션을 복제해 새 세션을 만듭니다",
-		Args:  cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			runtime, err := app.RuntimeFromContext(cmd.Context())
+		Run: func(ctx *wcli.Context) error {
+			if err := requireExactArgs(ctx, 1, "복제할 세션 ID를 지정하세요 (예: session fork <id>)"); err != nil {
+				return err
+			}
+			runtime, err := app.RuntimeFromContext(ctx.Context)
 			if err != nil {
 				return err
 			}
@@ -128,7 +132,7 @@ func newSessionForkCmd() *cobra.Command {
 				model = runtime.Config.Model
 			}
 			store := session.NewStore(runtime.Config.SessionDir)
-			record, err := store.Load(args[0])
+			record, err := store.Load(ctx.Args[0])
 			if err != nil {
 				return err
 			}
@@ -140,29 +144,31 @@ func newSessionForkCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			_, err = fmt.Fprintln(cmd.OutOrStdout(), string(payload))
+			_, err = fmt.Fprintln(outWriter(ctx), string(payload))
 			return err
 		},
 	}
-	cmd.Flags().StringVar(&command, "command", "", "새 세션의 명령 이름")
-	cmd.Flags().StringVar(&model, "model", "", "새 세션의 모델 이름")
+	cmd.Flags().StringVar(&command, "command", "", "", "새 세션의 명령 이름")
+	cmd.Flags().StringVar(&model, "model", "", "", "새 세션의 모델 이름")
 	return cmd
 }
 
-func newSessionReplayCmd() *cobra.Command {
+func newSessionReplayCmd() *wcli.Command {
 	var fromStep int
 
-	cmd := &cobra.Command{
+	cmd := &wcli.Command{
 		Use:   "replay [id]",
 		Short: "저장된 세션 trace를 재생합니다",
-		Args:  cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			runtime, err := app.RuntimeFromContext(cmd.Context())
+		Run: func(ctx *wcli.Context) error {
+			if err := requireExactArgs(ctx, 1, "재생할 세션 ID를 지정하세요 (예: session replay <id>)"); err != nil {
+				return err
+			}
+			runtime, err := app.RuntimeFromContext(ctx.Context)
 			if err != nil {
 				return err
 			}
 			store := session.NewStore(runtime.Config.SessionDir)
-			record, err := store.Load(args[0])
+			record, err := store.Load(ctx.Args[0])
 			if err != nil {
 				return err
 			}
@@ -171,14 +177,14 @@ func newSessionReplayCmd() *cobra.Command {
 				if trace.Step < fromStep {
 					continue
 				}
-				if _, err := fmt.Fprintf(cmd.OutOrStdout(), "step=%d kind=%s tool=%s reason=%s\n%s\n\n", trace.Step, trace.Kind, trace.Tool, trace.Reason, trace.Content); err != nil {
+				if _, err := fmt.Fprintf(outWriter(ctx), "step=%d kind=%s tool=%s reason=%s\n%s\n\n", trace.Step, trace.Kind, trace.Tool, trace.Reason, trace.Content); err != nil {
 					return err
 				}
 			}
 			return nil
 		},
 	}
-	cmd.Flags().IntVar(&fromStep, "from-step", 0, "이 step부터 출력합니다")
+	cmd.Flags().IntVar(&fromStep, "from-step", "", 0, "이 step부터 출력합니다")
 	return cmd
 }
 

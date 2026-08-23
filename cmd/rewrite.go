@@ -6,7 +6,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/spf13/cobra"
+	"github.com/wkqco33/wcli"
 
 	"ollama_client/internal/app"
 	"ollama_client/internal/apperrors"
@@ -17,18 +17,22 @@ const rewriteSystemPrompt = `You are a code/text transformation tool. Transform 
 Output ONLY the transformed content — no explanations, no markdown code fences, no preamble, no commentary.
 The output will be written directly to the file, so it must be complete and correct.`
 
-func newRewriteCmd() *cobra.Command {
+func newRewriteCmd() *wcli.Command {
 	var dryRun bool
 
-	cmd := &cobra.Command{
+	cmd := &wcli.Command{
 		Use:   "rewrite <file> <instruction>",
 		Short: "파일 내용을 LLM으로 변환해 덮어씁니다",
-		Example: `  ollama-client rewrite main.go "변수명을 스네이크 케이스로 변환해"
+		Long: `사용 예:
+  ollama-client rewrite main.go "변수명을 스네이크 케이스로 변환해"
   ollama-client rewrite config.json "모든 값을 빈 문자열로 초기화해"
   ollama-client rewrite --dry-run main.go "포맷 정리해"`,
-		Args: cobra.MinimumNArgs(2),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			runtime, err := app.RuntimeFromContext(cmd.Context())
+		Run: func(ctx *wcli.Context) error {
+			if len(ctx.Args) < 2 {
+				return apperrors.New(apperrors.KindUsage, "cmd.rewrite", "변환할 파일과 지시사항을 입력하세요 (예: rewrite main.go \"...\")", nil)
+			}
+
+			runtime, err := app.RuntimeFromContext(ctx.Context)
 			if err != nil {
 				return err
 			}
@@ -36,8 +40,8 @@ func newRewriteCmd() *cobra.Command {
 				return err
 			}
 
-			filePath := args[0]
-			instruction := strings.TrimSpace(strings.Join(args[1:], " "))
+			filePath := ctx.Args[0]
+			instruction := strings.TrimSpace(strings.Join(ctx.Args[1:], " "))
 
 			data, err := os.ReadFile(filePath)
 			if err != nil {
@@ -48,13 +52,13 @@ func newRewriteCmd() *cobra.Command {
 			userMsg := fmt.Sprintf("File: %s\n\nContent:\n%s\n\nInstruction: %s", filePath, original, instruction)
 
 			client := newOllamaClient(runtime)
-			terminal := ui.NewTerminal(cmd.OutOrStdout(), cmd.ErrOrStderr(), !runtime.Config.Debug)
+			terminal := ui.NewTerminal(outWriter(ctx), errWriter(ctx), !runtime.Config.Debug)
 
-			ctx, cancel := context.WithTimeout(cmd.Context(), runtime.Config.Timeout())
+			ctxTimeout, cancel := context.WithTimeout(ctx.Context, runtime.Config.Timeout())
 			defer cancel()
 
 			sysPrompt := prependAgentMD(runtime.AgentSystemPrompt, rewriteSystemPrompt)
-			content, truncated, err := generateText(ctx, client, terminal, runtime.Config.Model, sysPrompt, userMsg, "변환 중")
+			content, truncated, err := generateText(ctxTimeout, client, terminal, runtime.Config.Model, sysPrompt, userMsg, "변환 중")
 			if err != nil {
 				return err
 			}
@@ -67,9 +71,9 @@ func newRewriteCmd() *cobra.Command {
 			result := stripCodeFence(content)
 
 			if dryRun {
-				fmt.Fprint(cmd.OutOrStdout(), result)
+				fmt.Fprint(outWriter(ctx), result)
 				if !strings.HasSuffix(result, "\n") {
-					fmt.Fprintln(cmd.OutOrStdout())
+					fmt.Fprintln(outWriter(ctx))
 				}
 				return nil
 			}
@@ -91,6 +95,6 @@ func newRewriteCmd() *cobra.Command {
 		},
 	}
 
-	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "파일을 덮어쓰지 않고 변환 결과만 stdout으로 출력합니다")
+	cmd.Flags().BoolVar(&dryRun, "dry-run", "", false, "파일을 덮어쓰지 않고 변환 결과만 stdout으로 출력합니다")
 	return cmd
 }
