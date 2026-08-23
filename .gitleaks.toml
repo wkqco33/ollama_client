@@ -1,0 +1,24 @@
+# gitleaks 시크릿 스캔 설정
+# 사용법: gitleaks git --config=.gitleaks.toml --redact
+# 참고: https://github.com/gitleaks/gitleaks/blob/master/README.md#configuration
+
+title = "ollama_client secret scan"
+
+[extend]
+# gitleaks 기본 제공 규칙(AWS 키, GitHub 토큰, OpenAI/Anthropic 키 등) 상속
+useDefault = true
+
+[allowlist]
+description = "거짓 양성 제외 대상"
+# 커밋된 예제 파일 자체는 플레이스홀더만 담고 있으므로 스캔 대상에서 제외
+paths = [
+  '''config\.example\.json''',
+  '''config\.local\.json''',
+  '''README\.md''',
+]
+# 예제에 들어가는 명시적 플레이스홀더 문자열
+regexes = [
+  '''YOUR_TOKEN_HERE''',
+  '''<YOUR[_-].*?>''',
+  '''xxxxxxxx''',
+]

@@ -39,7 +39,7 @@
       "transport": "stdio"
     },
     "docs-sse": {
-      "url": "https://api-mcp.wkqcosoft.cloud/sse",
+      "url": "https://mcp.example.com/sse",
       "headers": {
         "Authorization": "Bearer YOUR_TOKEN_HERE"
       },

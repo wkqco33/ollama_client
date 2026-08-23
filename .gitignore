@@ -3,6 +3,13 @@ build/
 # AI 에디터 산출물
 .antigravitycli/
 
+# 실제 자격증명(API 키, Bearer 토큰 등)이 들어가는 실사용 설정 파일
+# 예제(config.example.json)만 커밋하고 실 config.json은 절대 커밋하지 않는다
+config.json
+config.local.json
+*.config.local.json
+
+
 # Created by https://www.toptal.com/developers/gitignore/api/go,linux,macos,visualstudiocode,windows
 # Edit at https://www.toptal.com/developers/gitignore?templates=go,linux,macos,visualstudiocode,windows
 
