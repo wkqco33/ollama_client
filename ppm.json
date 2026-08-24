@@ -1,5 +1,5 @@
 {
-  "description": "Ollama로 서비스하는 sLLM을 로컬에서 다루기 위한 Go 기반 CLI 클라이언트",
+  "description": "Ollama 로컬 LLM을 활용한 CLI 클라이언트 (ollac). 채팅/파이프 필터/에이전트/일괄 처리/RAG/MCP 제공",
   "author": "wkqco33",
   "homepage": "https://github.com/wkqco33/ollama_client",
   "bin_name": "ollac"

@@ -28,7 +28,7 @@ jobs:
           DATE=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
           LDFLAGS="-X 'ollama_client/internal/buildinfo.Version=${VERSION}' -X 'ollama_client/internal/buildinfo.Commit=${COMMIT}' -X 'ollama_client/internal/buildinfo.Date=${DATE}'"
 
-          mkdir -p build/bin build/dist
+          mkdir -p build/bin build/dist build/stage
 
           PLATFORMS="linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64"
           for platform in $PLATFORMS; do
@@ -37,13 +37,22 @@ jobs:
             ext=""
             [ "$os" = "windows" ] && ext=".exe"
             bin="${APP_NAME}-${os}-${arch}${ext}"
+            asset="${APP_NAME}_${os}_${arch}.tar.gz"
             echo "Building ${os}/${arch}..."
             GOOS=$os GOARCH=$arch go build -ldflags="${LDFLAGS}" -o "build/bin/${bin}" .
-            tar -C build/bin -czf "build/dist/${APP_NAME}_${os}_${arch}.tar.gz" "${bin}"
+
+            # ppm 탐색 우선순위 1번을 만족하도록 아카이브 내부 실행파일명을 bin_name(ollac)으로 정규화
+            rm -rf "build/stage/${APP_NAME}_${os}_${arch}"
+            mkdir -p "build/stage/${APP_NAME}_${os}_${arch}"
+            cp "build/bin/${bin}" "build/stage/${APP_NAME}_${os}_${arch}/${APP_NAME}${ext}"
+            tar -C "build/stage/${APP_NAME}_${os}_${arch}" -czf "build/dist/${asset}" "${APP_NAME}${ext}"
+
+            # SHA-256 체크섬 생성 (가이드 권장)
+            (cd build/dist && sha256sum "${asset}" > "${asset}.sha256")
           done
 
       - name: GitHub Release 생성 및 업로드
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
-          files: build/dist/*.tar.gz
+          files: build/dist/*
           generate_release_notes: true
