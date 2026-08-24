@@ -1,5 +1,9 @@
 # ollac
 
+[![Go](https://img.shields.io/badge/Go-1.26-blue.svg?logo=go&logoColor=white)](https://go.dev)
+[![License](https://img.shields.io/github/license/wkqco33/ollama_client.svg)](LICENSE)
+[![Test](https://img.shields.io/github/actions/workflow/status/wkqco33/ollama_client/test.yml?branch=master&label=test)](https://github.com/wkqco33/ollama_client/actions)
+
 Ollama로 서비스하는 sLLM을 로컬에서 다루기 위한 Go 기반 CLI 클라이언트.  
 긴 컨텍스트 누적보다 **짧은 컨텍스트, 구조화된 도구 호출, 호스트 주도 제어**를 우선하는 방향으로 설계했다.
 
@@ -376,6 +380,31 @@ ollac clean --yes          # 확인 프롬프트 없이 즉시 삭제
 | `--all` | MCP + RAG + 세션 전체 삭제 |
 | `--dry-run` | 실제 삭제 없이 삭제 대상만 출력 |
 | `--yes` / `-y` | 확인 없이 즉시 삭제 |
+
+---
+
+## 기여
+
+기여는 언제나 환영합니다. 아래 문서를 먼저 읽어주세요.
+
+- [기여 가이드](CONTRIBUTING.md) — 개발 규칙, 커밋 컨벤션, 테스트/완료 체크리스트
+- [보안 정책](SECURITY.md) — 취약점 보고 방법과 보안 원칙
+- [기여자 행동 강령](CODE_OF_CONDUCT.md) — 커뮤니티 규범
+
+개발 규칙 요약(`AGENTS.md` 참고):
+
+```bash
+go build ./...
+go vet ./...
+go test -race ./...
+task test-cover-gate-pkg
+```
+
+---
+
+## 라이선스
+
+이 프로젝트는 **MIT 라이선스**로 배포됩니다. 자세한 내용은 [LICENSE](LICENSE) 파일을 참고하세요.
 
 ---
 

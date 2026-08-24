@@ -2,6 +2,7 @@
 Date: 2026-07-16
 
 ## Changes
+* docs: 오픈소스 공개 준비 (MIT 라이선스, CONTRIBUTING, SECURITY, CODE_OF_CONDUCT, README 배지/기여/라이선스 섹션 추가)
 * docs: README 모델 프로파일 표 최신화(gemma/qwen/llama3/deepseek), clean 명령 레퍼런스 추가
 * docs: 장황한 주석 간결하게 정리
 * MCP 클라이언트 컨텍스트 지원 및 설정 확장
