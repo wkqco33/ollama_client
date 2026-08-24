@@ -41,6 +41,9 @@ type Agent struct {
 	Prompts   prompt.Set
 	Format    any
 	toolCache map[string]tools.Result
+	// retryDelay는 모델 호출 재시도 사이의 대기 시간이다. 테스트에서 0으로 주입해
+	// 재시도 로직을 빠르게 검증할 수 있다. 기본값은 250ms.
+	retryDelay time.Duration
 }
 
 type action struct {
@@ -323,7 +326,7 @@ func (a *Agent) callModel(ctx context.Context, prompt string) (ollama.ChatRespon
 		}
 		lastErr = err
 		a.Logger.Debug("orchestrator model retry", "attempt", attempt, "error", err)
-		time.Sleep(250 * time.Millisecond)
+		time.Sleep(a.retryDelay)
 	}
 	return ollama.ChatResponse{}, lastErr
 }

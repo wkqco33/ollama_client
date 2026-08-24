@@ -73,6 +73,8 @@ func newTestAgent(client ModelClient) *Agent {
 		Logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
 		WorkDir: "/tmp",
 		Prompts: prompt.Set{},
+		// 테스트에서 재시도 대기 시간을 없애 빠르게 검증한다.
+		retryDelay: 0,
 	}
 }
 

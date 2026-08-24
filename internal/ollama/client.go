@@ -23,6 +23,9 @@ type Client struct {
 	// NewClient가 기본값을 만들지만, 테스트에서는 교체해 목 서버로 검증할 수 있다.
 	pullClient *http.Client
 	logger     *slog.Logger
+	// apiKey는 Gemini 폴백/강제 우회에 사용된다. 기본값은 GEMINI_API_KEY 환경변수이며,
+	// 테스트에서는 SetGeminiAPIKey로 주입해 환경변수 의존을 제거할 수 있다.
+	apiKey string
 }
 
 type Message struct {
@@ -89,11 +92,26 @@ func NewClient(baseURL string, timeout time.Duration, logger *slog.Logger) *Clie
 			Timeout: timeout,
 		},
 		logger: logger,
+		apiKey: os.Getenv("GEMINI_API_KEY"),
 	}
 	// pull은 장시간 실행되므로 타임아웃 없는 별도 클라이언트 사용.
 	// 기본값은 httpClient와 동일한 전송(transport)을 공유한다.
 	c.pullClient = &http.Client{Transport: c.httpClient.Transport}
 	return c
+}
+
+// SetGeminiAPIKey는 Gemini 폴백/강제 우회에 사용할 API 키를 주입한다.
+// 테스트에서 환경변수 의존 없이 동작을 검증할 때 사용한다.
+func (c *Client) SetGeminiAPIKey(key string) {
+	c.apiKey = key
+}
+
+// geminiAPIKey는 주입된 키 또는 환경변수 값을 반환한다.
+func (c *Client) geminiAPIKey() string {
+	if c.apiKey != "" {
+		return c.apiKey
+	}
+	return os.Getenv("GEMINI_API_KEY")
 }
 
 func (c *Client) ChatStream(ctx context.Context, req ChatRequest, onChunk func(ChatStreamResponse) error) error {
@@ -313,7 +331,7 @@ func (c *Client) geminiForce(ctx context.Context, req ChatRequest) (text string,
 // geminiFallback은 로컬 Ollama 호출 실패 시 GEMINI_API_KEY가 있으면 폴백을 시도한다.
 // ok==false면 폴백 불가(키 없음 또는 호출 실패)이며 호출 측은 원래 에러를 반환해야 한다.
 func (c *Client) geminiFallback(ctx context.Context, req ChatRequest, localErr error) (text string, ok bool) {
-	if os.Getenv("GEMINI_API_KEY") == "" {
+	if c.geminiAPIKey() == "" {
 		return "", false
 	}
 	c.logger.Warn("로컬 Ollama 호출 실패. Gemini API로 자동 폴백합니다...", "error", localErr)
@@ -326,7 +344,7 @@ func (c *Client) geminiFallback(ctx context.Context, req ChatRequest, localErr e
 }
 
 func (c *Client) shouldForceGemini(req ChatRequest) bool {
-	if os.Getenv("GEMINI_API_KEY") == "" {
+	if c.geminiAPIKey() == "" {
 		return false
 	}
 	if req.Model == "gemini" || req.Model == "cloud" {

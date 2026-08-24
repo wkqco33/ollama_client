@@ -210,6 +210,63 @@ func TestToolAdapters_FromCache(t *testing.T) {
 	}
 }
 
+// ─── discoverServers ──────────────────────────────────────────────────────────
+
+func TestDiscoverServers_ReadsInjectedClaudeConfig(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "claude_desktop_config.json")
+	content := `{"mcpServers":{"discovered":{"command":"echo","args":["hi"]}}}`
+	if err := os.WriteFile(cfgPath, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	m := &Manager{
+		Config:            config.Config{MCPServers: map[string]config.MCPServerConfig{}},
+		Logger:            testLogger(),
+		CachePath:         filepath.Join(dir, "cache.json"),
+		clients:           map[string]mcpClient{},
+		ctx:               ctx,
+		cancel:            cancel,
+		claudeConfigPaths: []string{cfgPath},
+	}
+	m.discoverServers()
+
+	if _, ok := m.Config.MCPServers["discovered"]; !ok {
+		t.Fatalf("discoverServers()가 Claude 설정에서 서버를 발견하지 못함: %+v", m.Config.MCPServers)
+	}
+	if m.Config.MCPServers["discovered"].Command != "echo" {
+		t.Errorf("discovered command = %q, want echo", m.Config.MCPServers["discovered"].Command)
+	}
+}
+
+func TestDiscoverServers_DoesNotOverrideExisting(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "claude_desktop_config.json")
+	content := `{"mcpServers":{"srv":{"command":"from-claude"}}}`
+	if err := os.WriteFile(cfgPath, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	m := &Manager{
+		Config:            config.Config{MCPServers: map[string]config.MCPServerConfig{"srv": {Command: "from-config"}}},
+		Logger:            testLogger(),
+		CachePath:         filepath.Join(dir, "cache.json"),
+		clients:           map[string]mcpClient{},
+		ctx:               ctx,
+		cancel:            cancel,
+		claudeConfigPaths: []string{cfgPath},
+	}
+	m.discoverServers()
+
+	if m.Config.MCPServers["srv"].Command != "from-config" {
+		t.Errorf("기존 설정이 덮어써짐: %+v", m.Config.MCPServers["srv"])
+	}
+}
+
 func TestAdapter_CallRoutesThroughManager(t *testing.T) {
 	m := newTestManager(t)
 	fake := &fakeMCPClient{callContent: "from adapter"}

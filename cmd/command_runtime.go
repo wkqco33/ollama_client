@@ -57,7 +57,7 @@ func requireModel(runtime *app.Runtime, op string) error {
 	return nil
 }
 
-func ensureModelAvailable(ctx context.Context, client *ollama.Client, terminal *ui.Terminal, model string) error {
+func ensureModelAvailable(ctx context.Context, client ModelClient, interactor ui.Interactor, model string) error {
 	models, err := client.ListModels(ctx)
 	if err != nil {
 		// Ollama 서버 자체가 없는 경우 → 이후 chat/run에서 명확한 에러가 나므로 패스
@@ -74,7 +74,7 @@ func ensureModelAvailable(ctx context.Context, client *ollama.Client, terminal *
 		}
 	}
 
-	ok, err := terminal.Confirm(fmt.Sprintf("모델 '%s'이 로컬에 없습니다. 다운로드하시겠습니까?", model))
+	ok, err := interactor.Confirm(fmt.Sprintf("모델 '%s'이 로컬에 없습니다. 다운로드하시겠습니까?", model))
 	if err != nil {
 		return err
 	}
@@ -82,20 +82,25 @@ func ensureModelAvailable(ctx context.Context, client *ollama.Client, terminal *
 		return apperrors.New(apperrors.KindConfig, "ensureModelAvailable", "모델 다운로드를 취소했습니다", nil)
 	}
 
-	terminal.StartStatus(fmt.Sprintf("'%s' 다운로드 중...", model))
-	defer terminal.StopStatus()
+	terminal, _ := interactor.(*ui.Terminal)
+	if terminal != nil {
+		terminal.StartStatus(fmt.Sprintf("'%s' 다운로드 중...", model))
+		defer terminal.StopStatus()
+	}
 
 	return client.PullModel(ctx, model, func(p ollama.PullProgress) {
 		if p.Total > 0 {
 			pct := p.Completed * 100 / p.Total
-			terminal.UpdateStatus(fmt.Sprintf("'%s' 다운로드 중... %d%% (%s)", model, pct, p.Status))
-		} else {
+			if terminal != nil {
+				terminal.UpdateStatus(fmt.Sprintf("'%s' 다운로드 중... %d%% (%s)", model, pct, p.Status))
+			}
+		} else if terminal != nil {
 			terminal.UpdateStatus(fmt.Sprintf("'%s' %s", model, p.Status))
 		}
 	})
 }
 
-func ensureEmbeddingModelAvailable(ctx context.Context, client *ollama.Client, terminal *ui.Terminal, model string) error {
+func ensureEmbeddingModelAvailable(ctx context.Context, client ModelClient, interactor ui.Interactor, model string) error {
 	models, err := client.ListModels(ctx)
 	if err != nil {
 		return apperrors.New(apperrors.KindModel, "ensureEmbeddingModelAvailable", "Ollama 서버 목록 조회 실패. Ollama가 구동 중인지 확인하세요", err)
@@ -111,7 +116,7 @@ func ensureEmbeddingModelAvailable(ctx context.Context, client *ollama.Client, t
 		}
 	}
 
-	ok, err := terminal.Confirm(fmt.Sprintf("임베딩 모델 '%s'이 로컬에 없습니다. 다운로드하시겠습니까?", model))
+	ok, err := interactor.Confirm(fmt.Sprintf("임베딩 모델 '%s'이 로컬에 없습니다. 다운로드하시겠습니까?", model))
 	if err != nil {
 		return err
 	}
@@ -120,20 +125,25 @@ func ensureEmbeddingModelAvailable(ctx context.Context, client *ollama.Client, t
 		return apperrors.New(apperrors.KindConfig, "ensureEmbeddingModelAvailable", msg, nil)
 	}
 
-	terminal.StartStatus(fmt.Sprintf("임베딩 모델 '%s' 다운로드 중...", model))
-	defer terminal.StopStatus()
+	terminal, _ := interactor.(*ui.Terminal)
+	if terminal != nil {
+		terminal.StartStatus(fmt.Sprintf("임베딩 모델 '%s' 다운로드 중...", model))
+		defer terminal.StopStatus()
+	}
 
 	return client.PullModel(ctx, model, func(p ollama.PullProgress) {
 		if p.Total > 0 {
 			pct := p.Completed * 100 / p.Total
-			terminal.UpdateStatus(fmt.Sprintf("'%s' 다운로드 중... %d%% (%s)", model, pct, p.Status))
-		} else {
+			if terminal != nil {
+				terminal.UpdateStatus(fmt.Sprintf("'%s' 다운로드 중... %d%% (%s)", model, pct, p.Status))
+			}
+		} else if terminal != nil {
 			terminal.UpdateStatus(fmt.Sprintf("'%s' %s", model, p.Status))
 		}
 	})
 }
 
-func newOllamaClient(runtime *app.Runtime) *ollama.Client {
+func newOllamaClient(runtime *app.Runtime) ModelClient {
 	return ollama.NewClient(runtime.Config.Host, runtime.Config.Timeout(), runtime.Logger)
 }
 

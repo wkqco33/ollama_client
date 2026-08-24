@@ -44,3 +44,37 @@ jobs:
             echo "❌ 커버리지 ${COVERAGE}%가 임계값 ${THRESHOLD}% 미만입니다."
             exit 1
           fi
+
+      - name: 패키지별 커버리지 게이트
+        run: |
+          PKGS="
+            ./internal/ollama:70
+            ./internal/orchestrator:50
+            ./internal/rag:80
+            ./internal/prompt:80
+            ./internal/session:70
+            ./internal/config:50
+            ./internal/tools:50
+            ./internal/memory:50
+            ./internal/summarizer:70
+            ./internal/logging:80
+            ./internal/app:90
+          "
+          FAIL=0
+          for entry in $PKGS; do
+            pkg="${entry%%:*}"
+            threshold="${entry##*:}"
+            COV=$(go test -cover "${pkg}" 2>/dev/null | grep -oP 'coverage: \K[0-9.]+(?=% of statements)' | head -1)
+            if [ -z "$COV" ]; then
+              echo "⚠️  ${pkg}: 커버리지 데이터 없음 (스킵)"
+              continue
+            fi
+            echo "${pkg}: ${COV}% (threshold ${threshold}%)"
+            if awk -v c="${COV}" -v t="${threshold}" 'BEGIN { exit !(c < t) }'; then
+              echo "❌ ${pkg} 커버리지 ${COV}%가 임계값 ${threshold}% 미만입니다."
+              FAIL=1
+            fi
+          done
+          if [ "$FAIL" -ne 0 ]; then
+            exit 1
+          fi

@@ -25,19 +25,18 @@ type rootOptions struct {
 	NoThink    bool
 }
 
-var rootState = &rootOptions{}
-
 func Execute() int {
-	cmd := newRootCmd()
+	opts := &rootOptions{}
+	cmd := newRootCmd(opts)
 	if err := cmd.Execute(os.Args[1:]); err != nil {
-		fmt.Fprintln(os.Stderr, apperrors.UserMessage(err, rootState.Debug))
+		fmt.Fprintln(os.Stderr, apperrors.UserMessage(err, opts.Debug))
 		return apperrors.ExitCode(err)
 	}
 
 	return 0
 }
 
-func newRootCmd() *wcli.Command {
+func newRootCmd(opts *rootOptions) *wcli.Command {
 	cmd := &wcli.Command{
 		Use:           "ollama-client",
 		Short:         "sLLM 친화형 Ollama CLI 클라이언트",
@@ -45,17 +44,17 @@ func newRootCmd() *wcli.Command {
 	}
 
 	cmd.PersistentPreRun = func(ctx *wcli.Context) error {
-		return initializeRuntime(ctx, cmd)
+		return initializeRuntime(ctx, cmd, opts)
 	}
 
-	cmd.PersistentFlags().StringVar(&rootState.ConfigPath, "config", "", "", "설정 파일 경로")
-	cmd.PersistentFlags().BoolVar(&rootState.Debug, "debug", "", false, "디버그 로그 활성화")
-	cmd.PersistentFlags().StringVar(&rootState.Host, "host", "", "", "Ollama 서버 주소")
-	cmd.PersistentFlags().StringVar(&rootState.Model, "model", "", "", "기본 모델 이름")
-	cmd.PersistentFlags().BoolVar(&rootState.ShowTrace, "show-trace", "", false, "호스트 요약 trace를 stderr에 출력")
-	cmd.PersistentFlags().BoolVar(&rootState.ShowTrace, "show-thinking", "", false, "show-trace와 동일")
-	cmd.PersistentFlags().BoolVar(&rootState.Think, "think", "", false, "thinking 모드 활성화")
-	cmd.PersistentFlags().BoolVar(&rootState.NoThink, "no-think", "", false, "thinking 모드 비활성화")
+	cmd.PersistentFlags().StringVar(&opts.ConfigPath, "config", "", "", "설정 파일 경로")
+	cmd.PersistentFlags().BoolVar(&opts.Debug, "debug", "", false, "디버그 로그 활성화")
+	cmd.PersistentFlags().StringVar(&opts.Host, "host", "", "", "Ollama 서버 주소")
+	cmd.PersistentFlags().StringVar(&opts.Model, "model", "", "", "기본 모델 이름")
+	cmd.PersistentFlags().BoolVar(&opts.ShowTrace, "show-trace", "", false, "호스트 요약 trace를 stderr에 출력")
+	cmd.PersistentFlags().BoolVar(&opts.ShowTrace, "show-thinking", "", false, "show-trace와 동일")
+	cmd.PersistentFlags().BoolVar(&opts.Think, "think", "", false, "thinking 모드 활성화")
+	cmd.PersistentFlags().BoolVar(&opts.NoThink, "no-think", "", false, "thinking 모드 비활성화")
 
 	cmd.AddCommand(newChatCmd())
 	cmd.AddCommand(newPipeCmd())
@@ -77,29 +76,13 @@ func newRootCmd() *wcli.Command {
 	return cmd
 }
 
-func initializeRuntime(ctx *wcli.Context, cmd *wcli.Command) error {
-	cfg, err := config.Load(rootState.ConfigPath)
+func initializeRuntime(ctx *wcli.Context, cmd *wcli.Command, opts *rootOptions) error {
+	cfg, err := config.Load(opts.ConfigPath)
 	if err != nil {
 		return err
 	}
 
-	if cmd.FlagsChanged("debug") {
-		cfg.Debug = rootState.Debug
-	}
-	if cmd.FlagsChanged("host") {
-		cfg.Host = rootState.Host
-	}
-	if cmd.FlagsChanged("model") {
-		cfg.Model = rootState.Model
-	}
-	if cmd.FlagsChanged("think") {
-		t := true
-		cfg.Think = &t
-	}
-	if cmd.FlagsChanged("no-think") {
-		f := false
-		cfg.Think = &f
-	}
+	cfg = applyFlagOverrides(cfg, cmd, opts)
 	cfg, appliedProfile := modelprofile.Apply(cfg)
 	if appliedProfile == "small" && cfg.Model != "" {
 		fmt.Fprintf(errWriter(ctx),
@@ -126,7 +109,7 @@ func initializeRuntime(ctx *wcli.Context, cmd *wcli.Command) error {
 		Logger:            logger.With("trace_id", traceID),
 		TraceID:           traceID,
 		WorkDir:           workDir,
-		ShowTrace:         rootState.ShowTrace,
+		ShowTrace:         opts.ShowTrace,
 		AgentSystemPrompt: agentSystemPrompt,
 	}
 
@@ -142,6 +125,29 @@ func initializeRuntime(ctx *wcli.Context, cmd *wcli.Command) error {
 
 	ctx.Context = withWriters(app.WithRuntime(ctx.Context, runtime), os.Stdout, os.Stderr)
 	return nil
+}
+
+// applyFlagOverrides는 명령줄 플래그가 명시적으로 변경됐을 때만 설정을 덮어쓴다.
+// 순수 함수로 분리해 플래그 파싱 없이 단위 테스트할 수 있다.
+func applyFlagOverrides(cfg config.Config, cmd *wcli.Command, opts *rootOptions) config.Config {
+	if cmd.FlagsChanged("debug") {
+		cfg.Debug = opts.Debug
+	}
+	if cmd.FlagsChanged("host") {
+		cfg.Host = opts.Host
+	}
+	if cmd.FlagsChanged("model") {
+		cfg.Model = opts.Model
+	}
+	if cmd.FlagsChanged("think") {
+		t := true
+		cfg.Think = &t
+	}
+	if cmd.FlagsChanged("no-think") {
+		f := false
+		cfg.Think = &f
+	}
+	return cfg
 }
 
 func smallTemp(opts map[string]any) float64 {

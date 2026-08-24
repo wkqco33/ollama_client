@@ -1,0 +1,104 @@
+# 프로젝트 개발 가이드
+
+이 문서는 이 저장소에서 작업하는 모든 AI 에이전트가 공유하는 개발 규칙입니다.
+코드 변경 전 반드시 숙지하고, 기존 패턴에 맞춰 일관성 있게 작업하세요.
+
+## 프로젝트 개요
+
+- **설명**: Ollama 로컬 LLM을 활용한 CLI 클라이언트(`ollac`). 채팅/파이프 필터/에이전트/일괄 처리/RAG/MCP 등 제공.
+- **언어**: Go (go 1.26.3), 표준 라이브러리 중심. 외부 의존성 최소화.
+- **CLI 프레임워크**: `github.com/wkqco33/wcli` (cobra 아님).
+- **명령어 실행**: `main.go` → `cmd.Execute()`.
+
+## 디렉터리 구조
+
+```
+main.go              # 진입점: os.Exit(cmd.Execute())
+cmd/                 # wcli 커맨드 정의 + 순수 헬퍼. 얇게 유지.
+internal/
+  app/               # 런타임 컨텍스트 (Runtime)
+  apperrors/         # 통일된 에러 타입(Kind/Op/Message/Err)
+  config/            # 설정 로드/저장/기본값
+  logging/           # slog 로거
+  memory/            # 에이전트 대화 메모리 관리
+  mcp/               # MCP 서버 클라이언트(stdio/SSE) + Manager
+  modelprofile/      # 모델별 자동 설정 프로파일
+  ollama/            # Ollama HTTP 클라이언트 (+ Gemini 폴백)
+  orchestrator/      # 에이전트 루프(도구 호출/재시도/RAG 연동)
+  prompt/            # 프롬프트 로드/트리머
+  rag/               # 로컬 RAG 인덱스
+  session/           # 세션 저장(JSONL 메시지 + 인덱스)
+  summarizer/        # 도구 결과 요약
+  tools/             # 내장 도구 레지스트리
+  ui/                # 터미널 출력/스피너/사용자 상호작용
+```
+
+## 개발 원칙
+
+- **함수형 + 데이터 중심**: 불필요한 객체지향 추상화나 계층은 지양. 간단한 함수와 데이터 스키마로 표현.
+- **성능 최우선**: 성능을 희생하면서까지 복잡한 설계는 하지 않는다.
+- **에러는 `apperrors`로 통일**: 모든 에러는 `apperrors.New(kind, op, msg, err)` 형태로 감싼다. `kind`는 `KindUsage/Config/IO/Model/Tool/Internal`. 사용자 메시지는 `apperrors.UserMessage`, 종료 코드는 `apperrors.ExitCode`.
+- **로깅**: 표준 `log/slog`. `runtime.Logger.Debug/Warn/Error`를 사용. 시크릿(API 키 등)은 로그에 남기지 않는다.
+
+## 테스트 (TDD)
+
+- **검증용 테스트**: 코드 검증 목적으로 작성한다. 테스트는 빠르고 독립적이어야 한다.
+- **표준 도구**: `go test ./...` (빌드/테스트), `go vet ./...`, `task test`(race), `task test-cover`(커버리지 게이트).
+
+### 테스트 작성 규칙
+
+1. **구체 타입 대신 인터페이스에 의존**: `cmd.ModelClient`, `orchestrator.ModelClient`, `mcp.mcpClient`, `ui.Interactor`, `tools.Tool` 등.
+   - 프로덕션 구현(`*ollama.Client`, `*ui.Terminal`)을 직접 받는 함수는 테스트하기 어렵다. 인터페이스로 추출해 페이크로 교체한다.
+   - 신규 함수가 이런 기능을 쓰면 먼저 인터페이스/헬퍼를 검토하라.
+2. **`io.Writer` 주입**: 출력은 `ui.Terminal`을 통해 버퍼로 검증.
+3. **환경변수/홈 경로 직접 접근 금지**: `os.Getenv`, `os.UserHomeDir` 직접 읽는 대신 생성자에서 주입하거나 필드로 받는다. 예: `Client.SetGeminiAPIKey`, `Manager.claudeConfigPaths`.
+4. **`time.Sleep` 주입**: 재시도 대기 등은 테스트에서 0으로 주입 가능해야 한다. 예: `Agent.retryDelay`.
+5. **전역 가변 상태 금지**: `cmd`의 옵션은 전역 `var` 대신 커맨드 생성자 인자로 주입한다. 예: `newRootCmd(opts)`.
+6. **테스트 파일 배치**: 테스트는 프로덕션 코드와 같은 패키지(`package xxx`)에 둔다. 표준 `testing` 사용.
+
+## 커버리지 게이트
+
+`task test-cover-gate-pkg`가 핵심 도메인 패키지별 최소 커버리지를 검사한다:
+
+| 패키지 | 최소 | 패키지 | 최소 |
+|---|---|---|---|
+| `internal/ollama` | 70% | `internal/rag` | 80% |
+| `internal/prompt` | 80% | `internal/session` | 70% |
+| `internal/config` | 50% | `internal/tools` | 50% |
+| `internal/orchestrator` | 50% | `internal/memory` | 50% |
+| `internal/summarizer` | 70% | `internal/logging` | 80% |
+| `internal/app` | 90% | | |
+
+- 임계값 아래로 내리면 안 된다. 신규 로직은 충분히 테스트해 커버리지를 유지하라.
+- `Taskfile.yml`과 `.github/workflows/test.yml` 두 곳 모두에 게이트가 있다. 임계값 변경 시 둘 다 수정하라.
+
+## 빌드/테스트 명령
+
+```bash
+task build            # ./build/ollac 빌드
+task test             # go test -race ./...
+task test-cover       # 커버리지 리포트 + 전체/패키지별 게이트
+task fmt              # gofmt 적용
+task run              # go run .
+task vet              # go vet ./...
+```
+
+## 커밋 컨벤션
+
+- 형식: `type(scope): 설명`
+- type: `feat`, `fix`, `refactor`, `test`, `docs`, `chore`, `perf`, `security`
+- 예: `feat(orchestrator): X 추가`, `test(cmd): 헬퍼 테스트 확충`, `refactor(cmd): cobra → wcli 전환`
+- 본문(바디)은 필요한 경우 한국어로 간결히.
+
+## 문서
+
+- README.md, CHANGELOG.md, 이 가이드 포함 모든 문서는 **한국어**로 작성한다.
+- 커밋 시 변경사항이 주요 기능이라면 CHANGELOG.md도 갱신한다.
+
+## 개발 완료 시 반드시 실행
+
+1. `go build ./...`
+2. `go vet ./...`
+3. `go test -race ./...`
+4. `task test-cover-gate-pkg` (패키지별 커버리지 게이트 통과 확인)
+5. 위 네 단계가 모두 통과해야 완료로 간주한다.

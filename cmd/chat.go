@@ -151,7 +151,7 @@ func newChatCmd() *wcli.Command {
 	return cmd
 }
 
-func runChatStep(ctx *wcli.Context, client *ollama.Client, terminal *ui.Terminal, store *session.Store, record *session.Record, messages *[]ollama.Message, userPrompt string, runtime *app.Runtime, formatVal any) error {
+func runChatStep(ctx *wcli.Context, client ModelClient, terminal *ui.Terminal, store *session.Store, record *session.Record, messages *[]ollama.Message, userPrompt string, runtime *app.Runtime, formatVal any) error {
 	appendMessage(store, record, "user", "", userPrompt, nil)
 	*messages = append(*messages, ollama.Message{
 		Role:    "user",

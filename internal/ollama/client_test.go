@@ -80,6 +80,18 @@ func TestShouldForceGemini(t *testing.T) {
 	}
 }
 
+func TestSetGeminiAPIKey_OverridesEnv(t *testing.T) {
+	t.Setenv("GEMINI_API_KEY", "from-env")
+	c := newTestClient()
+	if c.geminiAPIKey() != "from-env" {
+		t.Errorf("기본값은 환경변수를 사용해야 함: %q", c.geminiAPIKey())
+	}
+	c.SetGeminiAPIKey("injected")
+	if c.geminiAPIKey() != "injected" {
+		t.Errorf("SetGeminiAPIKey() 후 = %q, want injected", c.geminiAPIKey())
+	}
+}
+
 func TestBuildGeminiRequest(t *testing.T) {
 	messages := []Message{
 		{Role: "system", Content: "너는 도우미다"},

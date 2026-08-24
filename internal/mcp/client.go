@@ -68,6 +68,9 @@ type Manager struct {
 	clients   map[string]mcpClient
 	ctx       context.Context
 	cancel    context.CancelFunc
+	// claudeConfigPaths는 discoverServers가 읽는 Claude 설정 파일 후보 경로다.
+	// 테스트에서 임시 경로로 주입해 실제 홈 디렉터리 의존을 제거할 수 있다.
+	claudeConfigPaths []string
 }
 
 func NewManager(cfg config.Config, logger *slog.Logger) *Manager {
@@ -88,9 +91,12 @@ func (m *Manager) discoverServers() {
 	var configPath string
 	home, _ := os.UserHomeDir()
 
-	paths := []string{
-		filepath.Join(home, "Library", "Application Support", "Claude", "claude_desktop_config.json"),
-		filepath.Join(home, ".config", "Claude", "claude_desktop_config.json"),
+	paths := m.claudeConfigPaths
+	if len(paths) == 0 {
+		paths = []string{
+			filepath.Join(home, "Library", "Application Support", "Claude", "claude_desktop_config.json"),
+			filepath.Join(home, ".config", "Claude", "claude_desktop_config.json"),
+		}
 	}
 
 	for _, p := range paths {

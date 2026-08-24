@@ -7,6 +7,17 @@ import (
 	"github.com/charmbracelet/huh"
 )
 
+// Interactor는 사용자 상호작용(확인/선택)을 추상화한 인터페이스다.
+// *Terminal이 이를 구현하며, 테스트에서는 페이크 구현으로 교체해
+// 승인/선택 분기 로직을 단위 검증할 수 있다.
+type Interactor interface {
+	Confirm(title string) (bool, error)
+	ConfirmToolExecution(tool string, args map[string]any) (bool, error)
+	SelectFromList(title string, items []string) (int, error)
+}
+
+var _ Interactor = (*Terminal)(nil)
+
 func (t *Terminal) ConfirmToolExecution(tool string, args map[string]any) (bool, error) {
 	t.spinner.Stop()
 	argsJSON, err := json.MarshalIndent(args, "  ", "  ")
