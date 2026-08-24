@@ -177,8 +177,7 @@ func (m *Manager) fitEntries(remaining int) []Entry {
 	if len(m.entries) == 0 {
 		return nil
 	}
-	// 도구 설명 등으로 인해 예산이 초과하더라도 최근 도구 실행 결과 등 핵심 맥락이
-	// 완전히 버려져 무한 루프에 빠지는 것을 방지하기 위해 최소 3000자의 여유를 보장합니다.
+	// 예산 초과 시 핵심 맥락이 완전히 버려져 무한 루프에 빠지는 것을 방지하기 위해 최소 여유 확보.
 	if remaining < 3000 {
 		remaining = 3000
 	}
@@ -186,7 +185,7 @@ func (m *Manager) fitEntries(remaining int) []Entry {
 	for i := len(m.entries) - 1; i >= 0; i-- {
 		e := m.entries[i]
 
-		// 너무 긴 대화나 도구 결과는 예산 확보를 위해 중간 절삭 적용
+		// 긴 대화나 도구 결과는 예산 확보를 위해 중간 절삭
 		if len(e.Content) > 1500 {
 			e.Content = prompt.LimitTextMiddleTruncate(e.Content, 1000)
 		}

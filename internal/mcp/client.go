@@ -68,8 +68,7 @@ type Manager struct {
 	clients   map[string]mcpClient
 	ctx       context.Context
 	cancel    context.CancelFunc
-	// claudeConfigPaths는 discoverServers가 읽는 Claude 설정 파일 후보 경로다.
-	// 테스트에서 임시 경로로 주입해 실제 홈 디렉터리 의존을 제거할 수 있다.
+	// claudeConfigPaths는 discoverServers가 읽을 Claude 설정 파일 후보 경로. 테스트에서 주입한다.
 	claudeConfigPaths []string
 }
 

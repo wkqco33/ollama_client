@@ -19,12 +19,10 @@ import (
 type Client struct {
 	baseURL    string
 	httpClient *http.Client
-	// pullClient는 장시간 실행되는 모델 pull에 사용되며 기본적으로 타임아웃이 없다.
-	// NewClient가 기본값을 만들지만, 테스트에서는 교체해 목 서버로 검증할 수 있다.
+	// pullClient는 장시간 모델 pull용으로 타임아웃이 없다. 테스트에서 교체한다.
 	pullClient *http.Client
 	logger     *slog.Logger
-	// apiKey는 Gemini 폴백/강제 우회에 사용된다. 기본값은 GEMINI_API_KEY 환경변수이며,
-	// 테스트에서는 SetGeminiAPIKey로 주입해 환경변수 의존을 제거할 수 있다.
+	// apiKey는 Gemini 폴백/강제 우회용. 기본값은 GEMINI_API_KEY 환경변수.
 	apiKey string
 }
 
@@ -94,14 +92,12 @@ func NewClient(baseURL string, timeout time.Duration, logger *slog.Logger) *Clie
 		logger: logger,
 		apiKey: os.Getenv("GEMINI_API_KEY"),
 	}
-	// pull은 장시간 실행되므로 타임아웃 없는 별도 클라이언트 사용.
-	// 기본값은 httpClient와 동일한 전송(transport)을 공유한다.
+	// pull은 장시간 실행되므로 타임아웃 없는 별도 클라이언트를 사용한다.
 	c.pullClient = &http.Client{Transport: c.httpClient.Transport}
 	return c
 }
 
-// SetGeminiAPIKey는 Gemini 폴백/강제 우회에 사용할 API 키를 주입한다.
-// 테스트에서 환경변수 의존 없이 동작을 검증할 때 사용한다.
+// SetGeminiAPIKey는 Gemini API 키를 주입한다. 테스트용.
 func (c *Client) SetGeminiAPIKey(key string) {
 	c.apiKey = key
 }

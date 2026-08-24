@@ -128,7 +128,6 @@ func initializeRuntime(ctx *wcli.Context, cmd *wcli.Command, opts *rootOptions) 
 }
 
 // applyFlagOverrides는 명령줄 플래그가 명시적으로 변경됐을 때만 설정을 덮어쓴다.
-// 순수 함수로 분리해 플래그 파싱 없이 단위 테스트할 수 있다.
 func applyFlagOverrides(cfg config.Config, cmd *wcli.Command, opts *rootOptions) config.Config {
 	if cmd.FlagsChanged("debug") {
 		cfg.Debug = opts.Debug

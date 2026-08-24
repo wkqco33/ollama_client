@@ -20,9 +20,7 @@ import (
 	"ollama_client/internal/tools"
 )
 
-// ModelClient는 에이전트 루프가 의존하는 모델 인터페이스다.
-// *ollama.Client가 이를 구현하며, 테스트에서는 페이크 구현으로 교체해
-// 에이전트 결정·도구 호출·재시도 로직을 단위 검증할 수 있다.
+// ModelClient는 에이전트 루프가 사용하는 모델 인터페이스다. 테스트에서 페이크로 교체한다.
 type ModelClient interface {
 	Chat(ctx context.Context, req ollama.ChatRequest) (ollama.ChatResponse, error)
 	ChatStream(ctx context.Context, req ollama.ChatRequest, onChunk func(ollama.ChatStreamResponse) error) error
@@ -41,8 +39,7 @@ type Agent struct {
 	Prompts   prompt.Set
 	Format    any
 	toolCache map[string]tools.Result
-	// retryDelay는 모델 호출 재시도 사이의 대기 시간이다. 테스트에서 0으로 주입해
-	// 재시도 로직을 빠르게 검증할 수 있다. 기본값은 250ms.
+	// retryDelay는 모델 호출 재시도 사이 대기 시간. 테스트에서 0으로 주입한다.
 	retryDelay time.Duration
 }
 

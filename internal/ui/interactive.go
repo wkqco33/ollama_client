@@ -7,9 +7,7 @@ import (
 	"github.com/charmbracelet/huh"
 )
 
-// Interactor는 사용자 상호작용(확인/선택)을 추상화한 인터페이스다.
-// *Terminal이 이를 구현하며, 테스트에서는 페이크 구현으로 교체해
-// 승인/선택 분기 로직을 단위 검증할 수 있다.
+// Interactor는 사용자 확인/선택 상호작용 인터페이스다. 테스트에서 페이크로 교체한다.
 type Interactor interface {
 	Confirm(title string) (bool, error)
 	ConfirmToolExecution(tool string, args map[string]any) (bool, error)

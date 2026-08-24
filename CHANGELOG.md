@@ -2,6 +2,8 @@
 Date: 2026-07-16
 
 ## Changes
+* docs: README 모델 프로파일 표 최신화(gemma/qwen/llama3/deepseek), clean 명령 레퍼런스 추가
+* docs: 장황한 주석 간결하게 정리
 * MCP 클라이언트 컨텍스트 지원 및 설정 확장
 * 커밋 메시지 생성 언어 선택 기능 추가
 * Update build system from Make to Task and add analyze command

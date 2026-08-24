@@ -357,6 +357,28 @@ ollac model benchmark   # 로컬 하드웨어에서 모델의 TTFT 및 TPS 속�
 
 ---
 
+### `clean` — 캐시 삭제
+
+이 프로그램이 생성한 캐시 파일을 삭제한다. 기본 동작(플래그 없이)은 MCP 캐시 + RAG 인덱스 삭제.
+
+```bash
+ollac clean                # MCP 캐시 + RAG 인덱스 삭제
+ollac clean --all          # MCP + RAG + 세션 전체 삭제
+ollac clean --dry-run      # 실제 삭제 없이 삭제 대상만 출력
+ollac clean --yes          # 확인 프롬프트 없이 즉시 삭제
+```
+
+| 플래그 | 설명 |
+|--------|------|
+| `--mcp` | MCP 도구 캐시 삭제 |
+| `--rag` | RAG 인덱스 삭제 |
+| `--sessions` | 세션 데이터 삭제 |
+| `--all` | MCP + RAG + 세션 전체 삭제 |
+| `--dry-run` | 실제 삭제 없이 삭제 대상만 출력 |
+| `--yes` / `-y` | 확인 없이 즉시 삭제 |
+
+---
+
 ## 설정 파일
 
 기본 경로: `~/.config/ollama-client/config.json`
@@ -397,8 +419,12 @@ ollac model benchmark   # 로컬 하드웨어에서 모델의 TTFT 및 TPS 속�
 
 | 프로파일 | 적용 대상 | 주요 변경 |
 |----------|-----------|-----------|
-| `auto` | gemma, qwen 자동 감지 | 각 모델 최적값 적용 |
+| `auto` | 모델 이름으로 자동 감지 | 아래 프로파일 중 하나 적용 |
 | `small` | 2B 이하 소형 모델 | MaxSteps 축소, RAG 비활성화, 낮은 temperature |
+| `gemma` | gemma 계열 | MaxSteps·타임아웃 증가, JSON 스키마 강제 |
+| `qwen` | qwen 계열 | 타임아웃 증가, JSON 스키마 강제 |
+| `llama3` | llama3 계열 | MaxSteps·타임아웃 증가, 도구 별칭, JSON 스키마 강제 |
+| `deepseek` | deepseek 계열 | MaxSteps·타임아웃 증가, 도구 별칭, JSON 스키마 강제 |
 | `manual` | — | 자동 적용 없음 |
 
 ---
