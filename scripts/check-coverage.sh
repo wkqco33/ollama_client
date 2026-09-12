@@ -82,14 +82,14 @@ check_pkgs() {
 }
 
 case "$MODE" in
-  total) check_total "${2:-coverage.out}" ;;
-  pkg) check_pkgs ;;
-  all)
-    check_total "${2:-coverage.out}"
-    check_pkgs
-    ;;
-  *)
-    echo "사용법: $0 [total|pkg|all] [coverage-profile]" >&2
-    exit 2
-    ;;
+total) check_total "${2:-coverage.out}" ;;
+pkg) check_pkgs ;;
+all)
+  check_total "${2:-coverage.out}"
+  check_pkgs
+  ;;
+*)
+  echo "사용법: $0 [total|pkg|all] [coverage-profile]" >&2
+  exit 2
+  ;;
 esac

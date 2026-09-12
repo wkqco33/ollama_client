@@ -8,6 +8,8 @@
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-09-12
+
 ### Added
 
 - 전역 플래그 `-q/--quiet`, `--no-color`, `--no-input`, `-y/--yes`, `-d/--debug` 단축키 추가
@@ -29,6 +31,8 @@
 - 긴 출력 페이저는 터미널일 때만 실행하고 기본값을 `less -FIRX`로 변경 (`PAGER=`는 비활성화)
 - RAG 인덱스 저장을 들여쓰기 없는 JSON으로 변경 (파일 크기 약 1.8배 절감)
 - 커버리지 게이트를 GNU `grep -P` 의존 없이 동작하도록 수정, 측정 실패 시 실패 처리
+- 커버리지 게이트의 패키지 목록·임계값을 `scripts/check-coverage.sh` 한 곳으로 통합
+  (Taskfile·CI 중복 제거), 플랫폼 차이를 반영해 CI·로컬 실측 최솟값 기준으로 재보정
 - `clean`의 `--yes`를 전역 플래그로 통합 (동작은 동일)
 
 ### Fixed
@@ -142,7 +146,8 @@
 
 - 최초 릴리스: 채팅, 파이프 필터, 에이전트 실행, RAG, 세션, 설정 관리
 
-[Unreleased]: https://github.com/wkqco33/ollama_client/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/wkqco33/ollama_client/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/wkqco33/ollama_client/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/wkqco33/ollama_client/compare/v0.1.11...v0.2.0
 [0.1.11]: https://github.com/wkqco33/ollama_client/compare/v0.1.10...v0.1.11
 [0.1.10]: https://github.com/wkqco33/ollama_client/compare/v0.1.9...v0.1.10
