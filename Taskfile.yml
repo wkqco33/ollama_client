@@ -62,57 +62,12 @@ tasks:
   test-cover-gate:
     desc: 전체 커버리지가 임계값 미만이면 실패
     cmds:
-      - |
-        COVERAGE=$(go tool cover -func=coverage.out | tail -1 | awk '{print $3}' | tr -d '%')
-        THRESHOLD=45
-        echo "Total coverage: ${COVERAGE}% (threshold ${THRESHOLD}%)"
-        if awk -v c="${COVERAGE}" -v t="${THRESHOLD}" 'BEGIN { exit !(c < t) }'; then
-          echo "❌ 커버리지 ${COVERAGE}%가 임계값 ${THRESHOLD}% 미만입니다."
-          exit 1
-        fi
+      - bash scripts/check-coverage.sh total coverage.out
 
   test-cover-gate-pkg:
     desc: 핵심 패키지별 커버리지가 임계값 미만이면 실패
     cmds:
-      - |
-        # 패키지별 최소 커버리지 임계값 (핵심 도메인 패키지) — "경로:임계값" 목록
-        PKGS="
-          ./cmd:35
-          ./internal/ollama:75
-          ./internal/orchestrator:50
-          ./internal/rag:88
-          ./internal/prompt:80
-          ./internal/session:70
-          ./internal/config:65
-          ./internal/tools:55
-          ./internal/memory:50
-          ./internal/summarizer:70
-          ./internal/logging:85
-          ./internal/app:95
-          ./internal/apperrors:90
-          ./internal/modelprofile:85
-          ./internal/mcp:25
-          ./internal/ui:35
-        "
-        FAIL=0
-        for entry in $PKGS; do
-          pkg="${entry%%:*}"
-          threshold="${entry##*:}"
-          COV=$(go test -cover "${pkg}" 2>/dev/null | sed -n 's/.*coverage: \([0-9.][0-9.]*\)% of statements.*/\1/p' | head -1)
-          if [ -z "$COV" ]; then
-            echo "❌ ${pkg}: 커버리지를 측정하지 못했습니다 (실패 처리)"
-            FAIL=1
-            continue
-          fi
-          echo "${pkg}: ${COV}% (threshold ${threshold}%)"
-          if awk -v c="${COV}" -v t="${threshold}" 'BEGIN { exit !(c < t) }'; then
-            echo "❌ ${pkg} 커버리지 ${COV}%가 임계값 ${threshold}% 미만입니다."
-            FAIL=1
-          fi
-        done
-        if [ "$FAIL" -ne 0 ]; then
-          exit 1
-        fi
+      - bash scripts/check-coverage.sh pkg
 
   fmt:
     desc: gofmt 적용
