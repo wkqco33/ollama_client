@@ -24,7 +24,6 @@ type fakeModelClient struct {
 	failCount int // 처음 N회의 Chat 호출에서 오류를 반환
 	failErrs  []error
 	stream    ollama.ChatStreamResponse
-	emb       []float32
 	chatCalls int
 	streamOn  bool
 }

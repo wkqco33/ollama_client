@@ -64,6 +64,53 @@ ollac run "이 프로젝트 구조를 요약해"
 
 ## 명령어 레퍼런스
 
+### 전역 플래그
+
+모든 서브커맨드에 공통으로 적용된다. 서브커맨드 앞뒤 어디에 두어도 동작한다.
+
+```bash
+ollac --model llama3.2 chat "안녕"     # 서브커맨드 앞
+ollac chat "안녕" --model llama3.2     # 서브커맨드 뒤 (동일)
+```
+
+| 플래그 | 설명 |
+| -------- | ------ |
+| `--config <path>` | 설정 파일 경로 (환경변수 `OLLAC_CONFIG`로도 지정 가능) |
+| `--model <name>` | 기본 모델 이름 |
+| `--host <url>` | Ollama 서버 주소 |
+| `-d, --debug` | 디버그 로그 활성화 |
+| `-q, --quiet` | 진행·상태 메시지 출력 안 함 |
+| `-y, --yes` | 확인 프롬프트 자동 승인 (비대화형/CI용) |
+| `--no-input` | 모든 대화형 프롬프트 금지 |
+| `--no-color` | 색상 출력 끄기 (`NO_COLOR` 환경변수와 동일) |
+| `--think` / `--no-think` | thinking 모드 강제 설정 |
+| `--show-trace` / `--show-thinking` | 호스트 요약 trace를 stderr로 출력 |
+| `--version` | 버전 출력 (`ollac version`과 동일) |
+| `-h, --help` | 도움말 |
+
+### 종료 코드
+
+| 코드 | 의미 |
+| ------ | ------ |
+| 0 | 성공 |
+| 1 | 내부 오류·알 수 없는 플래그 |
+| 2 | 사용법 오류(인자 누락, 알 수 없는 명령, 비대화형 확인 필요) |
+| 3 | 설정 오류 |
+| 4 | 입출력 오류 |
+| 5 | 모델 호출 오류 |
+| 6 | 도구 실행 오류 |
+
+### 기계 판독 출력
+
+`version`, `model list`, `mcp list`, `preset list`는 `--json`으로 JSON을 출력한다.
+`config show`, `config profile`, `session list`, `session show`, `rag search`, `mcp tools`는
+기본 출력이 JSON이며, 설정 경로 등 상태 메시지는 stderr로 분리된다.
+
+```bash
+ollac model list --json | jq -r '.[].name'
+ollac version --json
+```
+
 ### `chat` — 채팅
 
 ```bash
@@ -84,7 +131,7 @@ ollac chat --system "역할 지정" "질문"      # 시스템 프롬프트 오�
 REPL에서 사용 가능한 슬래시 명령어:
 
 | 명령어 | 설명 |
-|--------|------|
+| -------- | ------ |
 | `/help` | 도움말 |
 | `/clear` | 컨텍스트 초기화 |
 | `/model <이름>` | 모델 전환 |
@@ -118,7 +165,7 @@ git diff | ollac pipe --preset review "focus on security"   # 집중 영역은 i
 옵션:
 
 | 플래그 | 설명 |
-|--------|------|
+| -------- | ------ |
 | `--preset <이름>` | 프리셋을 시스템 프롬프트로 사용 (내장: `explain`, `review`) |
 | `--system <text>` | 시스템 프롬프트 오버라이드 |
 | `--file <경로>` | 처리할 파일 (PDF/이미지/텍스트) |
@@ -143,7 +190,7 @@ ollac analyze report.pdf --format json --schema schema.json
 옵션:
 
 | 플래그 | 설명 |
-|--------|------|
+| -------- | ------ |
 | `--preset <이름>` | 프리셋을 시스템 프롬프트로 사용 (내장: `explain`, `review`) |
 | `--system <text>` | 시스템 프롬프트 오버라이드 |
 | `--format json` | 응답을 JSON 형식으로 반환하도록 지시 |
@@ -197,7 +244,7 @@ ollac batch --pipe-each "JSON으로 변환해" data.txt
 ```
 
 | 플래그 | 설명 |
-|--------|------|
+| -------- | ------ |
 | `--json` | 입력 파일을 JSON 문자열 배열로 파싱 |
 | `--pipe-each <instruction>` | 각 줄을 pipe 명령처럼 처리 |
 | `--sep <구분자>` | 응답 사이 구분자 (기본값: `---`) |
@@ -269,7 +316,7 @@ echo "분석할 내용" | ollac run "이 텍스트를 분석해"
 내장 도구:
 
 | 도구 | 설명 |
-|------|------|
+| ------ | ------ |
 | `file_read` | 파일 및 디렉터리 읽기 |
 | `file_write` | 파일 생성/덮어쓰기 |
 | `file_edit` | 파일 내 텍스트 치환 |
@@ -373,13 +420,13 @@ ollac clean --yes          # 확인 프롬프트 없이 즉시 삭제
 ```
 
 | 플래그 | 설명 |
-|--------|------|
+| -------- | ------ |
 | `--mcp` | MCP 도구 캐시 삭제 |
 | `--rag` | RAG 인덱스 삭제 |
 | `--sessions` | 세션 데이터 삭제 |
 | `--all` | MCP + RAG + 세션 전체 삭제 |
 | `--dry-run` | 실제 삭제 없이 삭제 대상만 출력 |
-| `--yes` / `-y` | 확인 없이 즉시 삭제 |
+| `-y, --yes` | 확인 없이 즉시 삭제 (전역 플래그) |
 
 ---
 
@@ -398,6 +445,7 @@ go build ./...
 go vet ./...
 go test -race ./...
 task test-cover-gate-pkg
+task lint
 ```
 
 ---
@@ -410,7 +458,15 @@ task test-cover-gate-pkg
 
 ## 설정 파일
 
-기본 경로: `~/.config/ollama-client/config.json`
+기본 경로는 OS 관례를 따른다(`--config` 또는 환경변수 `OLLAC_CONFIG`로 재정의 가능):
+
+| OS | 경로 |
+| ---- | ------ |
+| Linux | `$XDG_CONFIG_HOME/ollama-client/config.json` (기본 `~/.config/...`) |
+| macOS | `~/Library/Application Support/ollama-client/config.json` |
+| Windows | `%AppData%\ollama-client\config.json` |
+
+경로 값을 `~/...`로 적으면 홈 디렉터리로 확장된다(`rag_index_path`, `session_dir`, `prompt_template_dir`).
 
 ```json
 {
@@ -447,7 +503,7 @@ task test-cover-gate-pkg
 `model_profile: "auto"` (기본값)로 설정하면 모델 이름에 따라 파라미터를 자동 조정한다.
 
 | 프로파일 | 적용 대상 | 주요 변경 |
-|----------|-----------|-----------|
+| ---------- | ----------- | ----------- |
 | `auto` | 모델 이름으로 자동 감지 | 아래 프로파일 중 하나 적용 |
 | `small` | 2B 이하 소형 모델 | MaxSteps 축소, RAG 비활성화, 낮은 temperature |
 | `gemma` | gemma 계열 | MaxSteps·타임아웃 증가, JSON 스키마 강제 |
@@ -463,7 +519,7 @@ task test-cover-gate-pkg
 `run` 명령에서 도구군별로 실행 정책을 지정할 수 있다.
 
 | 정책 | 동작 |
-|------|------|
+| ------ | ------ |
 | `allow` | 즉시 실행 |
 | `confirm` | 실행 전 확인 요청 |
 | `deny` | 실행 차단 |
@@ -512,17 +568,21 @@ default.orchestrator_rules.txt
 
 ## 출력 UX
 
-- 상태 스피너와 에러는 **stderr**, 최종 응답은 **stdout** — 파이프 연결에 안전하다.
-- 파이프/리다이렉션 환경에서는 스피너를 자동으로 끈다.
+- 상태 스피너·에러·thinking은 **stderr**, 최종 응답은 **stdout** — 파이프 연결에 안전하다.
+- 파이프/리다이렉션 환경에서는 스피너와 색상을 자동으로 끈다. `--no-color` 또는 `NO_COLOR`, `TERM=dumb`으로도 끌 수 있다.
+- 긴 응답은 터미널일 때만 페이저(기본 `less -FIRX`)로 넘긴다. `PAGER=`로 비활성화할 수 있다.
+- 대화형 확인이 필요한 작업은 TTY에서만 프롬프트를 띄운다. 비TTY·`--no-input`에서는 `--yes`를 안내하며 종료 코드 2로 실패한다.
 - `--show-trace` / `--show-thinking` — chain-of-thought 대신 호스트 요약 trace를 stderr에 출력한다.
 - `--think` / `--no-think` — 모델의 thinking 모드를 강제 켜거나 끈다.
 - `--debug` — stderr에 trace id, 요청 크기, 도구 실행 시간 등 상세 로그를 출력한다.
+- `-q, --quiet` — 진행·상태 메시지(스피너, 사용량 통계 등)를 생략한다.
 
 ---
 
 ## 로컬-클라우드 하이브리드 라우팅 & 컨텍스트 최적화
 
 ### 1. 하이브리드 라우팅 (Gemini API 연동)
+
 환경변수 `GEMINI_API_KEY`가 감지되면, 로컬 Ollama 모델 호출이 불가능한 상태(네트워크 오류, 하드웨어 OOM 등)일 때 클라우드 Gemini API로 자동 우회(Fallback) 처리하여 연속성을 지킵니다.
 또한, 프롬프트 끝에 `[gemini]`나 `[cloud]`라는 키워드를 포함시키거나, `--model gemini` 또는 `--model cloud`를 주입하면 로컬 단계를 건너뛰고 Gemini API를 즉시 사용합니다. (이 라우팅 키워드는 Gemini로 전달되는 프롬프트에서 자동 제거됩니다.)
 
@@ -534,5 +594,6 @@ export GEMINI_MODEL="gemini-2.0-flash"   # 선택: 모델 재정의
 ```
 
 ### 2. 컨텍스트 압축 및 동적 트리밍 (Context Trimmer)
-로컬 sLLM의 적은 컨텍스트 윈도우 한계를 완화하기 위해 작동합니다. 
+
+로컬 sLLM의 적은 컨텍스트 윈도우 한계를 완화하기 위해 작동합니다.
 설정된 `context_char_budget` 캐릭터 제한을 넘으면, 긴 대화 로그나 도구 실행 결과(수십 KB의 소스 코드 조회 등)의 중요 앞뒤 맥락 정보(처음 정보 및 마지막 에러 라인) 위주로 본문 중간을 `... [중략: X자 축소됨] ...` 형태로 자동 절삭합니다. 이를 통해 맥락의 단절 없이 안정적인 오케스트레이션 루프를 유지합니다.

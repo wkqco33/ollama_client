@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -551,7 +552,7 @@ func (FileFindTool) Call(_ context.Context, inv Invocation) (Result, error) {
 
 	_ = filepath.WalkDir(startDir, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
-			return nil
+			return nil //nolint:nilerr // 읽을 수 없는 항목은 건너뛴다
 		}
 		if d.IsDir() {
 			if skipDirs[d.Name()] {
@@ -657,7 +658,8 @@ func (GrepSearchTool) Call(ctx context.Context, inv Invocation) (Result, error) 
 	cmd := exec.CommandContext(ctx, "rg", cmdArgs...)
 	output, err := cmd.CombinedOutput()
 	if err != nil {
-		if exitErr, ok := err.(*exec.ExitError); ok && exitErr.ExitCode() == 1 {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
 			return Result{Content: "", Meta: map[string]any{"matches": 0}}, nil
 		}
 		return Result{}, apperrors.New(apperrors.KindTool, "tools.GrepSearchTool", "ripgrep 실행에 실패했습니다", err)

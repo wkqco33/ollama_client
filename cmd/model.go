@@ -11,18 +11,22 @@ import (
 	"ollama_client/internal/ollama"
 )
 
-func newModelCmd() *wcli.Command {
+func newModelCmd(registry *commandRegistry, path string) *wcli.Command {
 	cmd := &wcli.Command{
 		Use:   "model",
 		Short: "Ollama 모델을 관리합니다",
 	}
-	cmd.AddCommand(newModelListCmd())
-	cmd.AddCommand(newModelBenchmarkCmd())
+	registry.register(cmd, path,
+		newModelListCmd(),
+		newModelBenchmarkCmd(),
+	)
 	return cmd
 }
 
 func newModelListCmd() *wcli.Command {
-	return &wcli.Command{
+	var jsonOut bool
+
+	cmd := &wcli.Command{
 		Use:   "list",
 		Short: "설치된 Ollama 모델 목록을 출력합니다",
 		Run: func(ctx *wcli.Context) error {
@@ -35,6 +39,11 @@ func newModelListCmd() *wcli.Command {
 			if err != nil {
 				return err
 			}
+
+			if jsonOut {
+				return writeJSON(outWriter(ctx), models)
+			}
+
 			if len(models) == 0 {
 				_, err = fmt.Fprintln(outWriter(ctx), "설치된 모델이 없습니다.")
 				return err
@@ -48,6 +57,8 @@ func newModelListCmd() *wcli.Command {
 			return nil
 		},
 	}
+	cmd.Flags().BoolVar(&jsonOut, "json", "", false, "기계 판독용 JSON으로 출력합니다")
+	return cmd
 }
 
 func newModelBenchmarkCmd() *wcli.Command {

@@ -19,20 +19,24 @@ func previewPrompt(s string) string {
 	return s
 }
 
-func newPresetCmd() *wcli.Command {
+func newPresetCmd(registry *commandRegistry, path string) *wcli.Command {
 	cmd := &wcli.Command{
 		Use:   "preset",
 		Short: "pipe에서 재사용할 시스템 프롬프트 프리셋을 관리합니다 (내장: explain, review)",
 	}
-	cmd.AddCommand(newPresetListCmd())
-	cmd.AddCommand(newPresetSaveCmd())
-	cmd.AddCommand(newPresetShowCmd())
-	cmd.AddCommand(newPresetDeleteCmd())
+	registry.register(cmd, path,
+		newPresetListCmd(),
+		newPresetSaveCmd(),
+		newPresetShowCmd(),
+		newPresetDeleteCmd(),
+	)
 	return cmd
 }
 
 func newPresetListCmd() *wcli.Command {
-	return &wcli.Command{
+	var jsonOut bool
+
+	cmd := &wcli.Command{
 		Use:   "list",
 		Short: "저장된 프리셋 목록을 출력합니다",
 		Run: func(ctx *wcli.Context) error {
@@ -45,6 +49,10 @@ func newPresetListCmd() *wcli.Command {
 			}
 			out := outWriter(ctx)
 			presets := runtime.Config.Presets
+
+			if jsonOut {
+				return writeJSON(out, presetEntries(presets))
+			}
 
 			// 내장 프리셋 (사용자 프리셋이 같은 이름으로 오버라이드하면 [user]로 표시)
 			builtinNames := make([]string, 0, len(builtinPresets))
@@ -74,6 +82,42 @@ func newPresetListCmd() *wcli.Command {
 			return nil
 		},
 	}
+	cmd.Flags().BoolVar(&jsonOut, "json", "", false, "기계 판독용 JSON으로 출력합니다")
+	return cmd
+}
+
+// presetEntry는 --json 출력에 쓰는 프리셋 항목이다.
+type presetEntry struct {
+	Name   string `json:"name"`
+	Source string `json:"source"` // builtin 또는 user
+	System string `json:"system_prompt"`
+}
+
+func presetEntries(userPresets map[string]string) []presetEntry {
+	entries := make([]presetEntry, 0, len(builtinPresets)+len(userPresets))
+
+	builtinNames := make([]string, 0, len(builtinPresets))
+	for name := range builtinPresets {
+		builtinNames = append(builtinNames, name)
+	}
+	sort.Strings(builtinNames)
+	for _, name := range builtinNames {
+		if _, overridden := userPresets[name]; overridden {
+			continue
+		}
+		entries = append(entries, presetEntry{Name: name, Source: "builtin", System: builtinPresets[name]})
+	}
+
+	names := make([]string, 0, len(userPresets))
+	for name := range userPresets {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		entries = append(entries, presetEntry{Name: name, Source: "user", System: userPresets[name]})
+	}
+
+	return entries
 }
 
 func newPresetSaveCmd() *wcli.Command {

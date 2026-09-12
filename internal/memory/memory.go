@@ -197,7 +197,6 @@ func (m *Manager) fitEntries(remaining int) []Entry {
 				e.Content = prompt.LimitTextMiddleTruncate(e.Content, remaining-50)
 				size = len(e.Role) + len(e.Name) + len(e.Content) + 10
 				if remaining-size >= 0 {
-					remaining -= size
 					result = append(result, e)
 				}
 			}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -42,6 +43,9 @@ type Agent struct {
 	// retryDelay는 모델 호출 재시도 사이 대기 시간. 테스트에서 0으로 주입한다.
 	retryDelay time.Duration
 }
+
+// maxModelAttempts는 한 스텝에서 모델 호출을 시도하는 최대 횟수다.
+const maxModelAttempts = 2
 
 type action struct {
 	Type      string         `json:"type"`
@@ -304,7 +308,7 @@ func (a *Agent) callModel(ctx context.Context, prompt string) (ollama.ChatRespon
 	if a.Config.JSONSchemaEnabled {
 		format = agentActionSchema
 	}
-	for attempt := 1; attempt <= 2; attempt++ {
+	for attempt := 1; attempt <= maxModelAttempts; attempt++ {
 		stepCtx, cancel := context.WithTimeout(ctx, a.Config.Timeout())
 		resp, err := a.Client.Chat(stepCtx, ollama.ChatRequest{
 			Model: a.Config.Model,
@@ -323,10 +327,69 @@ func (a *Agent) callModel(ctx context.Context, prompt string) (ollama.ChatRespon
 		}
 		lastErr = err
 		a.Logger.Debug("orchestrator model retry", "attempt", attempt, "error", err)
-		time.Sleep(a.retryDelay)
+		if attempt == maxModelAttempts {
+			break // 마지막 시도 뒤에는 대기하지 않는다
+		}
+		if !sleepWithContext(ctx, a.retryDelay) {
+			break // 컨텍스트가 취소됐으므로 더 시도하지 않는다
+		}
 	}
 	return ollama.ChatResponse{}, lastErr
 }
+
+// sleepWithContext는 d만큼 대기하되 ctx가 먼저 취소되면 false를 반환한다.
+func sleepWithContext(ctx context.Context, d time.Duration) bool {
+	if d <= 0 {
+		return ctx.Err() == nil
+	}
+
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	}
+}
+
+// httpDomainAllowed는 URL의 호스트가 허용 목록에 있는지 검사한다.
+// 허용 항목은 호스트 이름이며, 앞에 점을 붙이면 하위 도메인까지 허용한다
+// (예: ".example.com"은 example.com과 api.example.com 모두 허용).
+func httpDomainAllowed(rawURL string, allowed []string) bool {
+	parsed, err := url.Parse(rawURL)
+	if err != nil {
+		return false
+	}
+
+	host := strings.ToLower(parsed.Hostname())
+	if host == "" {
+		return false
+	}
+
+	for _, entry := range allowed {
+		domain := strings.ToLower(strings.TrimSpace(entry))
+		if domain == "" {
+			continue
+		}
+
+		if strings.HasPrefix(domain, ".") {
+			base := strings.TrimPrefix(domain, ".")
+			if host == base || strings.HasSuffix(host, "."+base) {
+				return true
+			}
+			continue
+		}
+
+		if host == domain {
+			return true
+		}
+	}
+
+	return false
+}
+
 func (a *Agent) executeTool(ctx context.Context, step int, act action, hooks RunHooks) ([]Trace, error) {
 	act.Tool = a.normalizeRequestedTool(act.Tool)
 
@@ -372,14 +435,7 @@ func (a *Agent) executeTool(ctx context.Context, step int, act action, hooks Run
 	// 보안 정책 검사: HTTP 도메인 제한
 	if act.Tool == "http_fetch" && len(a.Config.AllowedHTTPDomains) > 0 {
 		if u, ok := act.Arguments["url"].(string); ok {
-			allowed := false
-			for _, domain := range a.Config.AllowedHTTPDomains {
-				if strings.Contains(u, domain) {
-					allowed = true
-					break
-				}
-			}
-			if !allowed {
+			if !httpDomainAllowed(u, a.Config.AllowedHTTPDomains) {
 				return nil, apperrors.New(apperrors.KindTool, "orchestrator.executeTool", "허용된 HTTP 도메인 목록에 없는 URL입니다: "+u, nil)
 			}
 		}

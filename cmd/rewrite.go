@@ -10,7 +10,6 @@ import (
 
 	"ollama_client/internal/app"
 	"ollama_client/internal/apperrors"
-	"ollama_client/internal/ui"
 )
 
 const rewriteSystemPrompt = `You are a code/text transformation tool. Transform the provided content according to the instruction.
@@ -52,7 +51,7 @@ func newRewriteCmd() *wcli.Command {
 			userMsg := fmt.Sprintf("File: %s\n\nContent:\n%s\n\nInstruction: %s", filePath, original, instruction)
 
 			client := newOllamaClient(runtime)
-			terminal := ui.NewTerminal(outWriter(ctx), errWriter(ctx), !runtime.Config.Debug)
+			terminal := newTerminal(ctx, runtime, !runtime.Config.Debug)
 
 			ctxTimeout, cancel := context.WithTimeout(ctx.Context, runtime.Config.Timeout())
 			defer cancel()

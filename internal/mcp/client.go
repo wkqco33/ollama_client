@@ -729,14 +729,14 @@ func (c *sseClient) Initialize(ctx context.Context) error {
 	body, _ := json.Marshal(notif)
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.postURL, bytes.NewReader(body))
 	if err != nil {
-		return nil
+		return nil //nolint:nilerr // 초기화 알림은 best-effort라 실패해도 무시한다
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	resp, err := c.httpClient.Do(httpReq)
 	if err != nil {
-		return nil
+		return nil //nolint:nilerr // 초기화 알림은 best-effort라 실패해도 무시한다
 	}
-	resp.Body.Close()
+	_ = resp.Body.Close()
 	return nil
 }
 

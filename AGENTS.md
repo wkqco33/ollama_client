@@ -58,19 +58,23 @@ internal/
 
 ## 커버리지 게이트
 
-`task test-cover-gate-pkg`가 핵심 도메인 패키지별 최소 커버리지를 검사한다:
+`task test-cover-gate-pkg`가 핵심 도메인 패키지별 최소 커버리지를 검사한다
+(`task test-cover-gate`는 전체 커버리지 45%를 검사한다):
 
 | 패키지 | 최소 | 패키지 | 최소 |
-|---|---|---|---|
-| `internal/ollama` | 70% | `internal/rag` | 80% |
+| --- | --- | --- | --- |
+| `./cmd` | 35% | `internal/ollama` | 75% |
+| `internal/orchestrator` | 50% | `internal/rag` | 88% |
 | `internal/prompt` | 80% | `internal/session` | 70% |
-| `internal/config` | 50% | `internal/tools` | 50% |
-| `internal/orchestrator` | 50% | `internal/memory` | 50% |
-| `internal/summarizer` | 70% | `internal/logging` | 80% |
-| `internal/app` | 90% | | |
+| `internal/config` | 65% | `internal/tools` | 55% |
+| `internal/memory` | 50% | `internal/summarizer` | 70% |
+| `internal/logging` | 85% | `internal/app` | 95% |
+| `internal/apperrors` | 90% | `internal/modelprofile` | 85% |
+| `internal/mcp` | 25% | `internal/ui` | 35% |
 
 - 임계값 아래로 내리면 안 된다. 신규 로직은 충분히 테스트해 커버리지를 유지하라.
 - `Taskfile.yml`과 `.github/workflows/test.yml` 두 곳 모두에 게이트가 있다. 임계값 변경 시 둘 다 수정하라.
+- 커버리지를 측정하지 못한 패키지는 통과가 아니라 **실패**로 처리한다.
 
 ## 빌드/테스트 명령
 
@@ -79,8 +83,9 @@ task build            # ./build/ollac 빌드
 task test             # go test -race ./...
 task test-cover       # 커버리지 리포트 + 전체/패키지별 게이트
 task fmt              # gofmt 적용
-task run              # go run .
 task vet              # go vet ./...
+task lint             # golangci-lint (.golangci.yml)
+task run              # go run .
 ```
 
 ## 커밋 컨벤션
@@ -101,4 +106,21 @@ task vet              # go vet ./...
 2. `go vet ./...`
 3. `go test -race ./...`
 4. `task test-cover-gate-pkg` (패키지별 커버리지 게이트 통과 확인)
-5. 위 네 단계가 모두 통과해야 완료로 간주한다.
+5. `task lint` (golangci-lint 통과 확인)
+6. 위 다섯 단계가 모두 통과해야 완료로 간주한다.
+
+## CLI 규약
+
+CLI 계층을 수정할 때 지킬 규칙이다.
+
+- **전역 플래그 위치**: `--config`, `--model`, `--yes` 등 전역 플래그는 서브커맨드 앞뒤 어디에나 올 수 있어야 한다.
+  `cmd/argv.go`의 `normalizeArgs`가 서브커맨드 앞의 전역 플래그를 뒤로 옮긴다. 전역 플래그를 추가하면
+  `globalFlagSpecs`가 루트 persistent 플래그에서 자동 인식하므로 별도 목록을 관리하지 않아도 된다.
+- **알 수 없는 명령**: `cmd/help.go`의 `commandRegistry.validate`가 사용법 오류(종료 코드 2)로 실패시킨다.
+  커맨드를 추가하면 반드시 `registry.register`로 등록해야 도움말 경로와 검증이 함께 적용된다.
+- **도움말**: `registry.register`가 전체 실행 경로·예시·문서/이슈 링크를 자동으로 넣는다. 예시는 `helpExamples`에 추가한다.
+- **종료 코드**: 0 성공, 1 내부 오류, 2 사용법 오류, 3 설정 오류, 4 IO 오류, 5 모델 오류, 6 도구 오류 (`internal/apperrors`).
+- **출력 분리**: 결과는 stdout, 진행·상태·오류·thinking은 stderr. 목록형 명령은 `--json`으로 기계 판독 출력을 제공한다.
+- **대화형 입력**: 프롬프트는 TTY에서만 띄운다. `ui.Terminal.SetAutoConfirm`(`--yes`), `SetNoInput`(`--no-input`),
+  `SetInput`으로 주입하고, 비TTY·`--no-input`에서는 `KindUsage` 오류로 안내한다.
+- **색상**: `--no-color` 또는 `TERM=dumb`이면 ANSI를 끈다(`rich.NoColor`).

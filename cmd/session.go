@@ -11,18 +11,19 @@ import (
 	"ollama_client/internal/app"
 	"ollama_client/internal/orchestrator"
 	"ollama_client/internal/session"
-	"ollama_client/internal/ui"
 )
 
-func newSessionCmd() *wcli.Command {
+func newSessionCmd(registry *commandRegistry, path string) *wcli.Command {
 	cmd := &wcli.Command{
 		Use:   "session",
 		Short: "세션 기록을 조회합니다",
 	}
-	cmd.AddCommand(newSessionListCmd())
-	cmd.AddCommand(newSessionShowCmd())
-	cmd.AddCommand(newSessionForkCmd())
-	cmd.AddCommand(newSessionReplayCmd())
+	registry.register(cmd, path,
+		newSessionListCmd(),
+		newSessionShowCmd(),
+		newSessionForkCmd(),
+		newSessionReplayCmd(),
+	)
 	return cmd
 }
 
@@ -53,7 +54,7 @@ func newSessionListCmd() *wcli.Command {
 			}
 
 			// 인터랙티브 모드
-			terminal := ui.NewTerminal(outWriter(ctx), errWriter(ctx), false)
+			terminal := newTerminal(ctx, runtime, false)
 			displayItems := make([]string, len(items))
 			for i, item := range items {
 				displayItems[i] = fmt.Sprintf("[%s] %s (%s)", item.ID[:8], item.Command, item.UpdatedAt.Format("2006-01-02 15:04:05"))
@@ -75,7 +76,7 @@ func newSessionListCmd() *wcli.Command {
 				return err
 			}
 			_, err = fmt.Fprintln(outWriter(ctx), string(payload))
-			return nil
+			return err
 		},
 	}
 	cmd.Flags().IntVar(&limit, "limit", "", 20, "출력할 세션 수")

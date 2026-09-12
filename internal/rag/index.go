@@ -20,8 +20,40 @@ import (
 
 const defaultSearchCandidateLimit = 24
 
+// Embedder는 텍스트 하나의 임베딩을 만드는 최소 인터페이스다.
 type Embedder interface {
 	GetEmbeddings(ctx context.Context, model string, prompt string) ([]float32, error)
+}
+
+// BatchEmbedder는 여러 텍스트를 한 번에 임베딩할 수 있는 선택적 인터페이스다.
+type BatchEmbedder interface {
+	GetEmbeddingsBatch(ctx context.Context, model string, prompts []string) ([][]float32, error)
+}
+
+// embedContents는 청크 내용 목록의 임베딩을 만든다.
+// 배치 임베딩을 지원하면 한 번의 요청으로 처리하고(HTTP 왕복 감소),
+// 지원하지 않거나 실패하면 기존처럼 하나씩 순차 호출한다.
+func embedContents(ctx context.Context, embedder Embedder, model string, contents []string) ([][]float32, error) {
+	if len(contents) == 0 {
+		return nil, nil
+	}
+
+	if batch, ok := embedder.(BatchEmbedder); ok && len(contents) > 1 {
+		if vectors, err := batch.GetEmbeddingsBatch(ctx, model, contents); err == nil && len(vectors) == len(contents) {
+			return vectors, nil
+		}
+		// 배치 미지원 서버(구버전 Ollama 등)면 순차 호출로 폴백한다.
+	}
+
+	vectors := make([][]float32, len(contents))
+	for i, content := range contents {
+		vector, err := embedder.GetEmbeddings(ctx, model, content)
+		if err != nil {
+			return nil, err
+		}
+		vectors[i] = vector
+	}
+	return vectors, nil
 }
 
 type Chunk struct {
@@ -115,6 +147,8 @@ func Update(ctx context.Context, embedder Embedder, model string, idx Index, roo
 
 					lines := strings.Split(string(data), "\n")
 					chunkLines := chunkSizeForPath(t.path)
+					pending := make([]Chunk, 0, len(lines)/chunkLines+1)
+					contents := make([]string, 0, len(lines)/chunkLines+1)
 					for i := 0; i < len(lines); i += chunkLines {
 						end := i + chunkLines
 						if end > len(lines) {
@@ -126,20 +160,25 @@ func Update(ctx context.Context, embedder Embedder, model string, idx Index, roo
 							continue
 						}
 
-						// 로컬 sLLM 임베딩 생성
-						embedding, err := embedder.GetEmbeddings(ctx, model, content)
-						if err != nil {
-							return apperrors.New(apperrors.KindModel, "rag.Update", "임베딩 생성에 실패했습니다 (모델을 로드할 수 없거나 존재하지 않습니다)", err)
-						}
-
-						fileChunks = append(fileChunks, Chunk{
+						pending = append(pending, Chunk{
 							Path:      t.rel,
 							StartLine: i + 1,
 							EndLine:   end,
 							Kind:      kindForPath(t.path),
 							Content:   content,
-							Embedding: embedding,
 						})
+						contents = append(contents, content)
+					}
+
+					if len(pending) > 0 {
+						vectors, err := embedContents(ctx, embedder, model, contents)
+						if err != nil {
+							return apperrors.New(apperrors.KindModel, "rag.Update", "임베딩 생성에 실패했습니다 (모델을 로드할 수 없거나 존재하지 않습니다)", err)
+						}
+						for i := range pending {
+							pending[i].Embedding = vectors[i]
+						}
+						fileChunks = append(fileChunks, pending...)
 					}
 				}
 
@@ -176,7 +215,7 @@ func Update(ctx context.Context, embedder Embedder, model string, idx Index, roo
 			rel, _ := filepath.Rel(root, path)
 			info, err := d.Info()
 			if err != nil {
-				return nil
+				return nil //nolint:nilerr // 상태를 읽을 수 없는 파일은 건너뛴다
 			}
 
 			select {
@@ -216,7 +255,9 @@ func (idx Index) Save(path string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return apperrors.New(apperrors.KindIO, "rag.Save", "RAG 디렉터리를 생성하지 못했습니다", err)
 	}
-	payload, err := json.MarshalIndent(idx, "", "  ")
+	// 임베딩은 float32 배열이라 MarshalIndent를 쓰면 배열 원소까지 줄바꿈되어
+	// 파일이 약 1.8배로 커진다. 들여쓰기 없이 직렬화해 크기를 줄인다.
+	payload, err := json.Marshal(idx)
 	if err != nil {
 		return apperrors.New(apperrors.KindInternal, "rag.Save", "RAG 인덱스를 직렬화하지 못했습니다", err)
 	}

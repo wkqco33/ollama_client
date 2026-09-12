@@ -143,8 +143,11 @@ func TestBuildGeminiRequest_NoSystem(t *testing.T) {
 func TestCallGeminiAPI_RoundTrip(t *testing.T) {
 	var gotBody GeminiRequest
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if key := r.URL.Query().Get("key"); key != "test-key" {
-			t.Errorf("쿼리 key = %q, want test-key", key)
+		if key := r.Header.Get("x-goog-api-key"); key != "test-key" {
+			t.Errorf("x-goog-api-key 헤더 = %q, want test-key", key)
+		}
+		if key := r.URL.Query().Get("key"); key != "" {
+			t.Errorf("API 키가 URL 쿼리에 노출됨: %q", key)
 		}
 		if err := json.NewDecoder(r.Body).Decode(&gotBody); err != nil {
 			t.Errorf("요청 본문 디코드 실패: %v", err)
@@ -450,6 +453,69 @@ func TestGetEmbeddings_RoundTrip(t *testing.T) {
 	}
 	if len(emb) != 3 || emb[0] != 0.1 {
 		t.Errorf("GetEmbeddings() = %v", emb)
+	}
+}
+
+func TestGetEmbeddingsBatch_RoundTrip(t *testing.T) {
+	var gotInput []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/embed" {
+			t.Errorf("path = %q, want /api/embed", r.URL.Path)
+		}
+		var req struct {
+			Model string   `json:"model"`
+			Input []string `json:"input"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Errorf("본문 디코드 실패: %v", err)
+		}
+		gotInput = req.Input
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"embeddings":[[0.1,0.2],[0.3,0.4]]}`)
+	}))
+	defer srv.Close()
+
+	c := newTestClient()
+	c.baseURL = srv.URL
+	c.httpClient = srv.Client()
+
+	vectors, err := c.GetEmbeddingsBatch(context.Background(), "nomic", []string{"a", "b"})
+	if err != nil {
+		t.Fatalf("GetEmbeddingsBatch() error = %v", err)
+	}
+	if len(vectors) != 2 || len(vectors[0]) != 2 || vectors[1][0] != 0.3 {
+		t.Errorf("GetEmbeddingsBatch() = %v", vectors)
+	}
+	if len(gotInput) != 2 || gotInput[1] != "b" {
+		t.Errorf("요청 input = %v, want [a b]", gotInput)
+	}
+}
+
+func TestGetEmbeddingsBatch_EmptyInput(t *testing.T) {
+	c := newTestClient()
+	vectors, err := c.GetEmbeddingsBatch(context.Background(), "nomic", nil)
+	if err != nil {
+		t.Fatalf("빈 입력은 오류가 아니어야 합니다: %v", err)
+	}
+	if vectors != nil {
+		t.Errorf("빈 입력 결과 = %v, want nil", vectors)
+	}
+}
+
+func TestGetEmbeddingsBatch_CountMismatch(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"embeddings":[[0.1]]}`)
+	}))
+	defer srv.Close()
+
+	c := newTestClient()
+	c.baseURL = srv.URL
+	c.httpClient = srv.Client()
+
+	// 개수가 다르면 오류를 반환해야 순차 호출 폴백이 동작한다.
+	if _, err := c.GetEmbeddingsBatch(context.Background(), "m", []string{"a", "b"}); err == nil {
+		t.Fatal("개수 불일치는 오류여야 합니다")
 	}
 }
 

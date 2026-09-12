@@ -13,7 +13,6 @@ import (
 	"ollama_client/internal/app"
 	"ollama_client/internal/apperrors"
 	"ollama_client/internal/ollama"
-	"ollama_client/internal/ui"
 )
 
 func newBatchCmd() *wcli.Command {
@@ -50,7 +49,7 @@ func newBatchCmd() *wcli.Command {
 			}
 
 			client := newOllamaClient(runtime)
-			terminal := ui.NewTerminal(outWriter(ctx), errWriter(ctx), !runtime.Config.Debug)
+			terminal := newTerminal(ctx, runtime, !runtime.Config.Debug)
 
 			isPipeMode := pipeInstruction != ""
 			var sysPrompt string

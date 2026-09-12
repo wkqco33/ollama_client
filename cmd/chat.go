@@ -87,7 +87,8 @@ func newChatCmd() *wcli.Command {
 			if err != nil {
 				return err
 			}
-			defer rl.Close()
+			// 상태 메시지 출력 실패는 복구할 수 없으므로 무시한다(결과 채널은 stdout).
+			defer func() { _ = rl.Close() }()
 
 			for {
 				line, err := rl.Readline()
@@ -227,12 +228,12 @@ func runChatStep(ctx *wcli.Context, client ModelClient, terminal *ui.Terminal, s
 	}
 
 	duration := time.Since(startTime).Milliseconds()
-	if err := writeUsageStats(errWriter(ctx), orchestrator.UsageMetrics{
+	if err := writeUsageStatsUnlessQuiet(ctx, runtime, orchestrator.UsageMetrics{
 		PromptTokens: promptTokens,
 		EvalTokens:   evalTokens,
 		TotalTokens:  promptTokens + evalTokens,
 		DurationMS:   duration,
-	}, runtime.Config.ContextCharBudget, false); err != nil {
+	}, false); err != nil {
 		return err
 	}
 
@@ -251,17 +252,6 @@ func isPiped(in io.Reader) bool {
 		return (stat.Mode() & os.ModeCharDevice) == 0
 	}
 	return false
-}
-
-func readInput(in io.Reader) (string, error) {
-	var line string
-	if _, err := fmt.Fscanln(in, &line); err != nil {
-		if err.Error() == "unexpected newline" {
-			return "", nil
-		}
-		return "", err
-	}
-	return line, nil
 }
 
 func resolvePrompt(args []string, in io.Reader) (string, error) {

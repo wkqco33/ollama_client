@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"ollama_client/internal/apperrors"
@@ -90,7 +91,12 @@ func Default() Config {
 }
 
 func Load(path string) (Config, error) {
-	resolvedPath, err := ResolvePath(path)
+	return LoadWithEnv(path, os.LookupEnv)
+}
+
+// LoadWithEnv는 환경변수 조회 함수를 주입할 수 있는 Load다(테스트 격리용).
+func LoadWithEnv(path string, lookupEnv func(string) (string, bool)) (Config, error) {
+	resolvedPath, err := ResolvePathWithEnv(path, lookupEnv)
 	if err != nil {
 		return Config{}, err
 	}
@@ -110,12 +116,24 @@ func Load(path string) (Config, error) {
 		return Config{}, apperrors.New(apperrors.KindConfig, "config.Load", "설정 파일 JSON 형식이 올바르지 않습니다", err)
 	}
 
+	cfg = expandUserPaths(cfg, lookupEnv)
 	return applyResolvedDefaults(cfg, resolvedPath), nil
 }
 
+// ResolvePath는 설정 파일 경로를 결정한다.
+// 우선순위는 인자 → OLLAC_CONFIG 환경변수 → 사용자 설정 디렉터리(XDG_CONFIG_HOME 등)다.
 func ResolvePath(path string) (string, error) {
+	return ResolvePathWithEnv(path, os.LookupEnv)
+}
+
+// ResolvePathWithEnv는 환경변수 조회 함수를 주입할 수 있는 ResolvePath다.
+func ResolvePathWithEnv(path string, lookupEnv func(string) (string, bool)) (string, error) {
 	if path != "" {
-		return path, nil
+		return ExpandHome(path, lookupEnv), nil
+	}
+
+	if env, ok := lookupEnv("OLLAC_CONFIG"); ok && strings.TrimSpace(env) != "" {
+		return ExpandHome(strings.TrimSpace(env), lookupEnv), nil
 	}
 
 	baseDir, err := os.UserConfigDir()
@@ -124,6 +142,30 @@ func ResolvePath(path string) (string, error) {
 	}
 
 	return filepath.Join(baseDir, "ollama-client", "config.json"), nil
+}
+
+// ExpandHome은 경로 첫머리의 ~를 홈 디렉터리로 확장한다.
+func ExpandHome(path string, lookupEnv func(string) (string, bool)) string {
+	if path != "~" && !strings.HasPrefix(path, "~/") {
+		return path
+	}
+
+	home, ok := lookupEnv("HOME")
+	if !ok || home == "" {
+		return path
+	}
+	if path == "~" {
+		return home
+	}
+	return filepath.Join(home, path[2:])
+}
+
+// expandUserPaths는 설정 파일에 직접 적힌 ~ 경로를 확장한다.
+func expandUserPaths(cfg Config, lookupEnv func(string) (string, bool)) Config {
+	cfg.RAGIndexPath = ExpandHome(cfg.RAGIndexPath, lookupEnv)
+	cfg.SessionDir = ExpandHome(cfg.SessionDir, lookupEnv)
+	cfg.PromptTemplateDir = ExpandHome(cfg.PromptTemplateDir, lookupEnv)
+	return cfg
 }
 
 func DefaultRAGIndexPath(configPath string) string {

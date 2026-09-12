@@ -12,7 +12,6 @@ import (
 
 	"ollama_client/internal/app"
 	"ollama_client/internal/apperrors"
-	"ollama_client/internal/ui"
 )
 
 func getCommitSystemPrompt(lang string) string {
@@ -75,7 +74,7 @@ func newCommitCmd() *wcli.Command {
 				return err
 			}
 
-			terminal := ui.NewTerminal(outWriter(ctx), errWriter(ctx), !runtime.Config.Debug)
+			terminal := newTerminal(ctx, runtime, !runtime.Config.Debug)
 
 			var diff string
 			if isPiped(os.Stdin) {

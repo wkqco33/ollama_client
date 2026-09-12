@@ -118,12 +118,13 @@ func CallGeminiAPI(ctx context.Context, systemPrompt string, messages []Message)
 		return "", apperrors.New(apperrors.KindInternal, "gemini.Call", "Gemini 요청 JSON 변환 실패", err)
 	}
 
-	url := geminiEndpoint(geminiModel()) + "?key=" + apiKey
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(payload))
+	// API 키는 URL 쿼리가 아니라 헤더로 전달한다. 쿼리 문자열은 프록시·서버 로그에 남을 수 있다.
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, geminiEndpoint(geminiModel()), bytes.NewReader(payload))
 	if err != nil {
 		return "", apperrors.New(apperrors.KindInternal, "gemini.Call", "Gemini HTTP 요청 생성 실패", err)
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
+	httpReq.Header.Set("x-goog-api-key", apiKey)
 
 	client := &http.Client{Timeout: 30 * time.Second}
 	resp, err := client.Do(httpReq)

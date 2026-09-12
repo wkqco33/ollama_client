@@ -11,7 +11,7 @@ vars:
   DESTDIR: '{{.DESTDIR | default ""}}'
   INSTALL_PATH: "{{.DESTDIR}}{{.BINDIR}}/{{.APP_NAME}}{{.EXE_EXT}}"
 
-  VERSION: '{{.VERSION | default "0.1.0"}}'
+  VERSION: '{{.VERSION | default "0.2.0"}}'
   COMMIT:
     sh: git rev-parse --short HEAD 2>/dev/null || echo dev
   DATE: '{{dateInZone "2006-01-02T15:04:05Z" now "UTC"}}'
@@ -64,7 +64,7 @@ tasks:
     cmds:
       - |
         COVERAGE=$(go tool cover -func=coverage.out | tail -1 | awk '{print $3}' | tr -d '%')
-        THRESHOLD=25
+        THRESHOLD=45
         echo "Total coverage: ${COVERAGE}% (threshold ${THRESHOLD}%)"
         if awk -v c="${COVERAGE}" -v t="${THRESHOLD}" 'BEGIN { exit !(c < t) }'; then
           echo "❌ 커버리지 ${COVERAGE}%가 임계값 ${THRESHOLD}% 미만입니다."
@@ -77,25 +77,31 @@ tasks:
       - |
         # 패키지별 최소 커버리지 임계값 (핵심 도메인 패키지) — "경로:임계값" 목록
         PKGS="
-          ./internal/ollama:70
+          ./cmd:35
+          ./internal/ollama:75
           ./internal/orchestrator:50
-          ./internal/rag:80
+          ./internal/rag:88
           ./internal/prompt:80
           ./internal/session:70
-          ./internal/config:50
-          ./internal/tools:50
+          ./internal/config:65
+          ./internal/tools:55
           ./internal/memory:50
           ./internal/summarizer:70
-          ./internal/logging:80
-          ./internal/app:90
+          ./internal/logging:85
+          ./internal/app:95
+          ./internal/apperrors:90
+          ./internal/modelprofile:85
+          ./internal/mcp:25
+          ./internal/ui:35
         "
         FAIL=0
         for entry in $PKGS; do
           pkg="${entry%%:*}"
           threshold="${entry##*:}"
-          COV=$(go test -cover "${pkg}" 2>/dev/null | grep -oP 'coverage: \K[0-9.]+(?=% of statements)' | head -1)
+          COV=$(go test -cover "${pkg}" 2>/dev/null | sed -n 's/.*coverage: \([0-9.][0-9.]*\)% of statements.*/\1/p' | head -1)
           if [ -z "$COV" ]; then
-            echo "⚠️  ${pkg}: 커버리지 데이터 없음 (스킵)"
+            echo "❌ ${pkg}: 커버리지를 측정하지 못했습니다 (실패 처리)"
+            FAIL=1
             continue
           fi
           echo "${pkg}: ${COV}% (threshold ${threshold}%)"
@@ -111,7 +117,25 @@ tasks:
   fmt:
     desc: gofmt 적용
     cmds:
-      - gofmt -w main.go cmd/*.go internal/*/*.go
+      - gofmt -l -w .
+
+  vet:
+    desc: 정적 분석 (go vet)
+    cmds:
+      - go vet ./...
+
+  lint:
+    desc: "정적 분석 (golangci-lint, 설정 .golangci.yml)"
+    cmds:
+      - |
+        if ! command -v golangci-lint >/dev/null 2>&1; then
+          echo "golangci-lint가 필요합니다. 설치: https://golangci-lint.run/welcome/install/"
+          exit 1
+        fi
+        # go.mod가 선언한 Go 버전으로 분석한다. 로컬 Go가 더 최신이면
+        # golangci-lint의 타입 검사가 실패(패닉)할 수 있기 때문이다.
+        GO_VERSION=$(awk '/^go /{print "go"$2; exit}' go.mod)
+        GOTOOLCHAIN="${GO_VERSION}" golangci-lint run ./...
 
   install:
     desc: 바이너리 설치
@@ -167,15 +191,10 @@ tasks:
         done
 
   changelog:
-    desc: 최근 커밋 기반 릴리스 노트 생성
+    desc: Keep a Changelog 형식 초안용 커밋 목록 출력 (파일을 덮어쓰지 않음)
     cmds:
       - |
-        {
-          echo "# Release Notes ({{.VERSION}})"
-          echo "Date: {{dateInZone "2006-01-02" now "UTC"}}"
-          echo ""
-          echo "## Changes"
-          git log --pretty=format:"* %s" -n 20
-          echo ""
-        } > CHANGELOG.md
-      - echo "Changelog generated to CHANGELOG.md"
+        echo "# 아래 커밋들을 CHANGELOG.md의 [Unreleased] 섹션에 Added/Changed/Fixed/Security로 분류해 반영하세요."
+        echo ""
+        git log --pretty=format:"* %s" -n 20
+        echo ""

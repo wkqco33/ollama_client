@@ -113,7 +113,8 @@ func newPipeCmd() *wcli.Command {
 			}
 
 			client := newOllamaClient(runtime)
-			terminal := ui.NewTerminal(outWriter(ctx), errWriter(ctx), !runtime.Config.Debug)
+			// 색상·입력·확인 정책이 반영된 터미널을 쓴다.
+			terminal := newTerminal(ctx, runtime, !runtime.Config.Debug)
 
 			ctxTimeout, cancel := context.WithTimeout(ctx.Context, runtime.Config.Timeout())
 			defer cancel()
@@ -157,7 +158,7 @@ func newPipeCmd() *wcli.Command {
 				terminal.WriteErrorLine("경고: 응답이 컨텍스트 한도로 잘렸습니다")
 			}
 
-			return writeUsageStats(errWriter(ctx), usage, runtime.Config.ContextCharBudget, false)
+			return writeUsageStatsUnlessQuiet(ctx, runtime, usage, false)
 		},
 	}
 

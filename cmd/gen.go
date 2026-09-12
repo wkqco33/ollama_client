@@ -12,13 +12,16 @@ import (
 
 	"ollama_client/internal/app"
 	"ollama_client/internal/apperrors"
-	"ollama_client/internal/ui"
 )
 
 const genSystemPrompt = `You are a shell command generator. The user will describe what they want to accomplish.
 Output ONLY the shell command — no explanation, no markdown code fences, no commentary.
 If multiple commands are needed, output them on separate lines using semicolons or pipes as appropriate.
 Output nothing except the exact commands to run.`
+
+// genExecRunner는 gen --exec가 생성된 명령을 실행할 때 쓰는 실행기다.
+// 테스트에서 페이크로 교체할 수 있도록 함수 값으로 분리했다.
+var genExecRunner = exec.CommandContext
 
 func newGenCmd() *wcli.Command {
 	var shell string
@@ -61,7 +64,7 @@ func newGenCmd() *wcli.Command {
 			}
 
 			client := newOllamaClient(runtime)
-			terminal := ui.NewTerminal(outWriter(ctx), errWriter(ctx), !runtime.Config.Debug)
+			terminal := newTerminal(ctx, runtime, !runtime.Config.Debug)
 
 			ctxTimeout, cancel := context.WithTimeout(ctx.Context, runtime.Config.Timeout())
 			defer cancel()
@@ -88,7 +91,9 @@ func newGenCmd() *wcli.Command {
 				return nil
 			}
 
-			execCmd := exec.CommandContext(ctxTimeout, shell, "-c", generated)
+			// gen --exec는 모델이 생성한 셸 명령을 실행하는 명시적 옵트인 기능이다.
+			// --exec 없이는 실행되지 않고, 실행 전에 항상 사용자 확인(또는 --yes)을 거친다.
+			execCmd := genExecRunner(ctxTimeout, shell, "-c", generated)
 			execCmd.Stdout = outWriter(ctx)
 			execCmd.Stderr = errWriter(ctx)
 			return execCmd.Run()

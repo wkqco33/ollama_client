@@ -1,0 +1,56 @@
+version: "2"
+
+run:
+  timeout: 5m
+
+linters:
+  default: none
+  enable:
+    - bodyclose
+    - errcheck
+    - errorlint
+    - govet
+    - ineffassign
+    - misspell
+    - nilerr
+    - staticcheck
+    - unconvert
+    - unused
+  settings:
+    errcheck:
+      # CLI 출력(fmt.Fprint*)과 Close 오류 무시는 이 프로젝트의 관례다.
+      # 상태 메시지 출력(WriteErrorLine)은 실패해도 복구할 수 없어 코드에서 무시한다.
+      exclude-functions:
+        - fmt.Fprint
+        - fmt.Fprintf
+        - fmt.Fprintln
+        - (io.Closer).Close
+        - (*ollama_client/internal/ui.Terminal).WriteErrorLine
+    staticcheck:
+      checks:
+        - all
+        - -ST1000 # 패키지 주석 강제는 사용하지 않음
+        - -ST1003 # 약어 이름 표기 규칙은 기존 코드 스타일에 맞춤
+        - -ST1020 # 한국어 주석 관례에서는 "심볼명 ..." 형식을 강제하지 않음
+        - -ST1021
+        - -ST1022
+        - -QF1001 # 스타일 제안(quickfix)은 사용하지 않음
+        - -QF1003
+        - -QF1008
+        - -QF1012
+  exclusions:
+    rules:
+      # 테스트에서는 오류 무시와 body close 생략을 허용한다.
+      - path: _test\.go
+        linters:
+          - errcheck
+          - bodyclose
+
+formatters:
+  enable:
+    - gofmt
+    - goimports
+  settings:
+    goimports:
+      local-prefixes:
+        - ollama_client

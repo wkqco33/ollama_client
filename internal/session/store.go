@@ -175,9 +175,7 @@ func (s *Store) List(limit int) ([]Summary, error) {
 	if err == nil && s.indexLoaded {
 		return limitSummaries(index, limit), nil
 	}
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		// 손상된 인덱스는 전체 스캔으로 복구한다.
-	}
+	// 인덱스를 읽지 못했거나(손상 포함) 없으면 전체 스캔으로 복구한다.
 
 	items, err := s.scanSummaries()
 	if err != nil {
@@ -226,7 +224,7 @@ func (s *Store) writeMessages(id string, messages []Message) error {
 	if err != nil {
 		return apperrors.New(apperrors.KindIO, "session.writeMessages", "메시지 파일을 열지 못했습니다", err)
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 
 	for _, msg := range messages {
 		data, err := json.Marshal(msg)
@@ -237,6 +235,11 @@ func (s *Store) writeMessages(id string, messages []Message) error {
 			return apperrors.New(apperrors.KindIO, "session.writeMessages", "메시지 파일을 저장하지 못했습니다", err)
 		}
 	}
+
+	// 버퍼링된 쓰기가 실제로 반영됐는지 close 오류로 확인한다.
+	if err := file.Close(); err != nil {
+		return apperrors.New(apperrors.KindIO, "session.writeMessages", "메시지 파일을 닫지 못했습니다", err)
+	}
 	return nil
 }
 
@@ -245,7 +248,7 @@ func (s *Store) appendMessage(id string, msg Message) error {
 	if err != nil {
 		return apperrors.New(apperrors.KindIO, "session.appendMessage", "메시지 파일을 열지 못했습니다", err)
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 
 	data, err := json.Marshal(msg)
 	if err != nil {
@@ -253,6 +256,10 @@ func (s *Store) appendMessage(id string, msg Message) error {
 	}
 	if _, err := file.Write(append(data, '\n')); err != nil {
 		return apperrors.New(apperrors.KindIO, "session.appendMessage", "메시지를 저장하지 못했습니다", err)
+	}
+
+	if err := file.Close(); err != nil {
+		return apperrors.New(apperrors.KindIO, "session.appendMessage", "메시지 파일을 닫지 못했습니다", err)
 	}
 	return nil
 }
@@ -262,7 +269,7 @@ func (s *Store) loadMessages(id string) ([]Message, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 
 	scanner := bufio.NewScanner(file)
 	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
@@ -293,7 +300,7 @@ func (s *Store) lastMessageText(id string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 
 	scanner := bufio.NewScanner(file)
 	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)

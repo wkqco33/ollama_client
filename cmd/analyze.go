@@ -10,7 +10,6 @@ import (
 	"ollama_client/internal/app"
 	"ollama_client/internal/apperrors"
 	"ollama_client/internal/ollama"
-	"ollama_client/internal/ui"
 )
 
 const defaultAnalyzeSystemPrompt = `You are a document and image analyst. Read the provided document or image and analyze it. Summarize the key points clearly and answer the user's instruction in Korean unless asked otherwise. Be concise and factual.`
@@ -72,7 +71,7 @@ func newAnalyzeCmd() *wcli.Command {
 			}
 
 			client := newOllamaClient(runtime)
-			terminal := ui.NewTerminal(outWriter(ctx), errWriter(ctx), !runtime.Config.Debug)
+			terminal := newTerminal(ctx, runtime, !runtime.Config.Debug)
 
 			ctxTimeout, cancel := context.WithTimeout(ctx.Context, runtime.Config.Timeout())
 			defer cancel()
@@ -102,7 +101,7 @@ func newAnalyzeCmd() *wcli.Command {
 				terminal.WriteErrorLine("경고: 응답이 컨텍스트 한도로 잘렸습니다")
 			}
 
-			return writeUsageStats(errWriter(ctx), usage, runtime.Config.ContextCharBudget, false)
+			return writeUsageStatsUnlessQuiet(ctx, runtime, usage, false)
 		},
 	}
 

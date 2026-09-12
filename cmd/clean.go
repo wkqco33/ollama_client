@@ -11,7 +11,6 @@ import (
 	"ollama_client/internal/app"
 	"ollama_client/internal/apperrors"
 	"ollama_client/internal/config"
-	"ollama_client/internal/ui"
 )
 
 type cleanOptions struct {
@@ -20,7 +19,6 @@ type cleanOptions struct {
 	Sessions bool
 	All      bool
 	DryRun   bool
-	Yes      bool
 }
 
 type cleanTarget struct {
@@ -65,11 +63,11 @@ func newCleanCmd() *wcli.Command {
 				return nil
 			}
 
-			if !opts.Yes {
-				terminal := ui.NewTerminal(out, errWriter(ctx), false)
+			if !runtime.Yes {
+				terminal := newTerminal(ctx, runtime, false)
 				ok, err := terminal.Confirm("\n위 경로를 삭제하시겠습니까?")
 				if err != nil {
-					return apperrors.New(apperrors.KindIO, "cmd.clean", "확인 입력을 처리하지 못했습니다", err)
+					return err
 				}
 				if !ok {
 					fmt.Fprintln(out, "취소했습니다.")
@@ -86,7 +84,6 @@ func newCleanCmd() *wcli.Command {
 	cmd.Flags().BoolVar(&opts.Sessions, "sessions", "", false, "세션 데이터 삭제")
 	cmd.Flags().BoolVar(&opts.All, "all", "", false, "모든 캐시 삭제 (MCP + RAG + 세션)")
 	cmd.Flags().BoolVar(&opts.DryRun, "dry-run", "", false, "실제 삭제 없이 삭제 대상만 출력")
-	cmd.Flags().BoolVar(&opts.Yes, "yes", "y", false, "확인 프롬프트 없이 즉시 삭제")
 
 	return cmd
 }

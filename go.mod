@@ -5,6 +5,7 @@ go 1.26.3
 require (
 	github.com/charmbracelet/huh v1.0.0
 	github.com/chzyer/readline v1.5.1
+	github.com/mattn/go-isatty v0.0.20
 	github.com/wkqco33/wcli v0.2.0
 	golang.org/x/sync v0.15.0
 )
@@ -24,7 +25,6 @@ require (
 	github.com/dustin/go-humanize v1.0.1 // indirect
 	github.com/erikgeiser/coninput v0.0.0-20211004153227-1c3628e74d0f // indirect
 	github.com/lucasb-eyer/go-colorful v1.2.0 // indirect
-	github.com/mattn/go-isatty v0.0.20 // indirect
 	github.com/mattn/go-localereader v0.0.1 // indirect
 	github.com/mattn/go-runewidth v0.0.16 // indirect
 	github.com/mitchellh/hashstructure/v2 v2.0.2 // indirect

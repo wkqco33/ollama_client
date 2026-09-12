@@ -12,6 +12,7 @@ import (
 
 type stdoutKey struct{}
 type stderrKey struct{}
+type stdinKey struct{}
 
 // withWriters는 표준 출력/에러 대상 writer를 컨텍스트에 저장한다.
 // wcli의 Command가 내보내는 writer에 접근할 수 없으므로, PersistentPreRun에서
@@ -19,6 +20,20 @@ type stderrKey struct{}
 func withWriters(ctx context.Context, out, errw io.Writer) context.Context {
 	ctx = context.WithValue(ctx, stdoutKey{}, out)
 	return context.WithValue(ctx, stderrKey{}, errw)
+}
+
+// withIO는 표준 입력/출력/에러 대상을 컨텍스트에 저장한다.
+func withIO(ctx context.Context, in io.Reader, out, errw io.Writer) context.Context {
+	ctx = withWriters(ctx, out, errw)
+	return context.WithValue(ctx, stdinKey{}, in)
+}
+
+// inReader는 커맨드의 표준 입력 대상(기본 os.Stdin)을 반환한다.
+func inReader(ctx *wcli.Context) io.Reader {
+	if r, ok := ctx.Context.Value(stdinKey{}).(io.Reader); ok && r != nil {
+		return r
+	}
+	return os.Stdin
 }
 
 // outWriter는 커맨드의 표준 출력 대상(기본 os.Stdout)을 반환한다.

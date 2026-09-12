@@ -100,7 +100,7 @@ func newRunCmd() *wcli.Command {
 			if err != nil {
 				return err
 			}
-			defer rl.Close()
+			defer func() { _ = rl.Close() }()
 
 			for {
 				line, err := rl.Readline()
@@ -233,7 +233,7 @@ func runAgentStep(ctx *wcli.Context, agent *orchestrator.Agent, terminal *ui.Ter
 		}
 	}
 
-	if err := writeUsageStats(errWriter(ctx), runResult.Usage, runtime.Config.ContextCharBudget, true); err != nil {
+	if err := writeUsageStatsUnlessQuiet(ctx, runtime, runResult.Usage, true); err != nil {
 		return err
 	}
 

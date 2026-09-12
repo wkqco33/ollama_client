@@ -13,30 +13,31 @@ import (
 	"ollama_client/internal/config"
 	"ollama_client/internal/modelprofile"
 	"ollama_client/internal/prompt"
-	"ollama_client/internal/ui"
 )
 
-func newConfigCmd() *wcli.Command {
+func newConfigCmd(registry *commandRegistry, path string) *wcli.Command {
 	cmd := &wcli.Command{
 		Use:   "config",
 		Short: "설정 파일을 조회하거나 생성합니다",
 	}
-
-	cmd.AddCommand(newConfigInitCmd())
-	cmd.AddCommand(newConfigShowCmd())
-	cmd.AddCommand(newConfigProfileCmd())
-	cmd.AddCommand(newConfigSetCmd())
-
+	registry.register(cmd, path,
+		newConfigInitCmd(),
+		newConfigShowCmd(),
+		newConfigProfileCmd(),
+		newConfigSetCmd(registry, path+" set"),
+	)
 	return cmd
 }
 
-func newConfigSetCmd() *wcli.Command {
+func newConfigSetCmd(registry *commandRegistry, path string) *wcli.Command {
 	cmd := &wcli.Command{
 		Use:   "set",
 		Short: "설정 값을 업데이트합니다",
 	}
-	cmd.AddCommand(newConfigSetModelCmd())
-	cmd.AddCommand(newConfigSetProfileCmd())
+	registry.register(cmd, path,
+		newConfigSetModelCmd(),
+		newConfigSetProfileCmd(),
+	)
 	return cmd
 }
 
@@ -110,7 +111,7 @@ func newConfigSetModelCmd() *wcli.Command {
 				for i, m := range models {
 					names[i] = fmt.Sprintf("%-36s %s", m.Name, formatBytes(m.Size))
 				}
-				terminal := ui.NewTerminal(outWriter(ctx), errWriter(ctx), true)
+				terminal := newTerminal(ctx, runtime, false)
 				idx, err := terminal.SelectFromList("기본 모델 선택", names)
 				if err != nil {
 					return err
@@ -181,7 +182,9 @@ func newConfigShowCmd() *wcli.Command {
 				return apperrors.New(apperrors.KindInternal, "cmd.configShow", "설정을 직렬화하지 못했습니다", err)
 			}
 
-			if _, err := fmt.Fprintf(outWriter(ctx), "path: %s\n%s\n", runtime.Config.Path, payload); err != nil {
+			// 설정 경로는 상태 정보이므로 stderr로, JSON 본문만 stdout으로 출력한다(파이프 안전).
+			fmt.Fprintf(errWriter(ctx), "설정 파일: %s\n", runtime.Config.Path)
+			if _, err := fmt.Fprintf(outWriter(ctx), "%s\n", payload); err != nil {
 				return apperrors.New(apperrors.KindIO, "cmd.configShow", "결과를 출력하지 못했습니다", err)
 			}
 

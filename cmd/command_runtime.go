@@ -31,7 +31,7 @@ func prepareCommandSession(ctx *wcli.Context, sessionID string, forkSession bool
 		return commandSession{}, err
 	}
 
-	terminal := ui.NewTerminal(outWriter(ctx), errWriter(ctx), !runtime.Config.Debug)
+	terminal := newTerminal(ctx, runtime, !runtime.Config.Debug)
 	store := session.NewStore(runtime.Config.SessionDir)
 	record, history, err := prepareSessionRecord(store, sessionID, forkSession, command, runtime.Config.Model, runtime.WorkDir, runtime.TraceID)
 	if err != nil {
@@ -145,6 +145,16 @@ func ensureEmbeddingModelAvailable(ctx context.Context, client ModelClient, inte
 
 func newOllamaClient(runtime *app.Runtime) ModelClient {
 	return ollama.NewClient(runtime.Config.Host, runtime.Config.Timeout(), runtime.Logger)
+}
+
+// newTerminal은 런타임 설정(색상·입력·확인 정책)을 반영한 UI 터미널을 만든다.
+func newTerminal(ctx *wcli.Context, runtime *app.Runtime, enableStatus bool) *ui.Terminal {
+	terminal := ui.NewTerminal(outWriter(ctx), errWriter(ctx), enableStatus)
+	terminal.SetInput(inReader(ctx))
+	terminal.SetColor(!runtime.NoColor)
+	terminal.SetNoInput(runtime.NoInput)
+	terminal.SetAutoConfirm(runtime.Yes)
+	return terminal
 }
 
 // prependAgentMD는 AGENT.md 내용을 시스템 프롬프트 앞에 붙인다.

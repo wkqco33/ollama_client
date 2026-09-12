@@ -14,6 +14,10 @@ type Runtime struct {
 	TraceID           string
 	WorkDir           string
 	ShowTrace         bool
+	Quiet             bool
+	NoInput           bool
+	NoColor           bool
+	Yes               bool
 	AgentSystemPrompt string // AGENT.md 내용 (파일이 없으면 빈 문자열)
 }
 

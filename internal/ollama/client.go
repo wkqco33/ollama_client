@@ -305,8 +305,8 @@ func (c *Client) localCallError(err error, resp *http.Response) error {
 		return err
 	}
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 16*1024))
-	resp.Body.Close()
-	return fmt.Errorf("Ollama 서버가 오류를 반환했습니다: %s", strings.TrimSpace(string(body)))
+	_ = resp.Body.Close()
+	return fmt.Errorf("서버가 오류를 반환했습니다: %s", strings.TrimSpace(string(body)))
 }
 
 // geminiForce는 강제 Gemini 우회 규칙에 해당하면 Gemini 응답 텍스트를 반환한다.
@@ -396,4 +396,54 @@ func (c *Client) GetEmbeddings(ctx context.Context, model string, prompt string)
 	}
 
 	return result.Embedding, nil
+}
+
+// GetEmbeddingsBatch는 여러 텍스트의 임베딩을 /api/embed로 한 번에 요청한다.
+// 서버가 배치 입력을 지원하지 않으면 오류를 반환하며, 호출자는 순차 호출로 폴백한다.
+func (c *Client) GetEmbeddingsBatch(ctx context.Context, model string, prompts []string) ([][]float32, error) {
+	if len(prompts) == 0 {
+		return nil, nil
+	}
+
+	reqBody, err := json.Marshal(map[string]any{
+		"model": model,
+		"input": prompts,
+	})
+	if err != nil {
+		return nil, apperrors.New(apperrors.KindInternal, "ollama.GetEmbeddingsBatch", "요청 본문을 직렬화하지 못했습니다", err)
+	}
+
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/api/embed", bytes.NewReader(reqBody))
+	if err != nil {
+		return nil, apperrors.New(apperrors.KindInternal, "ollama.GetEmbeddingsBatch", "HTTP 요청을 생성하지 못했습니다", err)
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+
+	resp, err := c.httpClient.Do(httpReq)
+	if err != nil {
+		return nil, apperrors.New(apperrors.KindModel, "ollama.GetEmbeddingsBatch", "Ollama 서버 호출에 실패했습니다", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 16*1024))
+		return nil, apperrors.New(apperrors.KindModel, "ollama.GetEmbeddingsBatch", "Ollama 서버가 오류를 반환했습니다: "+strings.TrimSpace(string(body)), nil)
+	}
+
+	var result struct {
+		Embeddings [][]float32 `json:"embeddings"`
+		Error      string      `json:"error,omitempty"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		return nil, apperrors.New(apperrors.KindModel, "ollama.GetEmbeddingsBatch", "임베딩 응답을 해석하지 못했습니다", err)
+	}
+	if result.Error != "" {
+		return nil, apperrors.New(apperrors.KindModel, "ollama.GetEmbeddingsBatch", result.Error, nil)
+	}
+	if len(result.Embeddings) != len(prompts) {
+		return nil, apperrors.New(apperrors.KindModel, "ollama.GetEmbeddingsBatch",
+			fmt.Sprintf("임베딩 개수가 요청과 다릅니다 (요청 %d, 응답 %d)", len(prompts), len(result.Embeddings)), nil)
+	}
+
+	return result.Embeddings, nil
 }

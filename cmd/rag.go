@@ -12,17 +12,18 @@ import (
 	"ollama_client/internal/apperrors"
 	"ollama_client/internal/ollama"
 	"ollama_client/internal/rag"
-	"ollama_client/internal/ui"
 )
 
-func newRAGCmd() *wcli.Command {
+func newRAGCmd(registry *commandRegistry, path string) *wcli.Command {
 	cmd := &wcli.Command{
 		Use:   "rag",
 		Short: "로컬 RAG 인덱스를 관리합니다",
 	}
-	cmd.AddCommand(newRAGIndexCmd())
-	cmd.AddCommand(newRAGSearchCmd())
-	cmd.AddCommand(newRAGQueryCmd())
+	registry.register(cmd, path,
+		newRAGIndexCmd(),
+		newRAGSearchCmd(),
+		newRAGQueryCmd(),
+	)
 	return cmd
 }
 
@@ -44,7 +45,7 @@ func newRAGIndexCmd() *wcli.Command {
 			}
 
 			client := newOllamaClient(runtime)
-			terminal := ui.NewTerminal(outWriter(ctx), errWriter(ctx), !runtime.Config.Debug)
+			terminal := newTerminal(ctx, runtime, !runtime.Config.Debug)
 
 			// 임베딩 모델 존재 확인 및 설치
 			if err := ensureEmbeddingModelAvailable(ctx.Context, client, terminal, runtime.Config.RAGEmbeddingModel); err != nil {
@@ -124,7 +125,7 @@ func newRAGQueryCmd() *wcli.Command {
 				return err
 			}
 
-			terminal := ui.NewTerminal(outWriter(ctx), errWriter(ctx), !runtime.Config.Debug)
+			terminal := newTerminal(ctx, runtime, !runtime.Config.Debug)
 			question := strings.Join(ctx.Args, " ")
 			client := newOllamaClient(runtime)
 
