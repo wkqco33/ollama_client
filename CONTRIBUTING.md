@@ -38,7 +38,6 @@ task run          # go run .
 
 ## 개발 규칙
 
-- **함수형 + 데이터 중심**: 불필요한 객체지향 추상화나 계층은 지양하고, 간단한 함수와 데이터 스키마로 표현한다.
 - **성능 최우선**: 성능을 희생하면서까지 복잡한 설계는 하지 않는다.
 - **에러 통일**: 모든 에러는 `apperrors.New(kind, op, msg, err)`로 감싼다. 사용자 메시지는 `apperrors.UserMessage`, 종료 코드는 `apperrors.ExitCode`를 사용한다.
 - **로깅**: 표준 `log/slog`를 사용하고, `runtime.Logger.Debug/Warn/Error`를 이용한다. API 키 등 시크릿은 절대 로그에 남기지 않는다.
